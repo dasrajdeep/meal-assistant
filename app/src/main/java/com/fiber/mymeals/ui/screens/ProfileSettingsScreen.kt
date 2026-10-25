@@ -1,0 +1,330 @@
+package com.fiber.mymeals.ui.screens
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
+import com.fiber.mymeals.ui.viewmodel.AuthState
+import com.fiber.mymeals.ui.viewmodel.AuthViewModel
+import com.fiber.mymeals.ui.viewmodel.MealHealthViewModel
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProfileSettingsScreen(
+    authViewModel: AuthViewModel,
+    mealHealthViewModel: MealHealthViewModel,
+    modifier: Modifier = Modifier
+) {
+    val authState by authViewModel.authState.collectAsState()
+    val profile by mealHealthViewModel.profile.collectAsState()
+    val context = LocalContext.current
+
+    var selectedGoal by remember { mutableStateOf(profile?.primaryGoal ?: "Low Sugar Diet") }
+    var nativeCuisine by remember { mutableStateOf(profile?.nativeCuisine ?: "") }
+    var stapleFoods by remember { mutableStateOf(profile?.stapleFoods ?: "") }
+    var breakfastPreferences by remember { mutableStateOf(profile?.breakfastPreferences ?: "") }
+    var typicalIngredients by remember { mutableStateOf(profile?.typicalIngredients ?: "") }
+    var customNotes by remember { mutableStateOf(profile?.customNotes ?: "") }
+    var dailyCalories by remember { mutableStateOf(profile?.dailyCalorieTarget?.toString() ?: "2200") }
+
+    LaunchedEffect(profile) {
+        profile?.let {
+            selectedGoal = it.primaryGoal
+            nativeCuisine = it.nativeCuisine
+            stapleFoods = it.stapleFoods
+            breakfastPreferences = it.breakfastPreferences
+            typicalIngredients = it.typicalIngredients
+            customNotes = it.customNotes
+            dailyCalories = it.dailyCalorieTarget?.toString() ?: "2200"
+        }
+    }
+
+    val availableGoals = listOf(
+        "Low Sugar Diet",
+        "Gain Weight",
+        "Weight Loss",
+        "High Protein / Muscle",
+        "Keto / Low Carb",
+        "Heart Healthy / Low Sodium"
+    )
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = "Profile & Health Goals",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            )
+        },
+        modifier = modifier
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .imePadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Google Sign-In Card
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (authState.isSignedIn && !authState.userPhotoUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = authState.userPhotoUrl,
+                                    contentDescription = "Profile Picture",
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape),
+                                    contentScale = ContentScale.Crop
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.AccountCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(44.dp),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (authState.isSignedIn) (authState.userName ?: "Signed In") else "Google Account",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (authState.isSignedIn) (authState.userEmail ?: "") else "Sign in to backup meals to Google Drive",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        if (!authState.isSignedIn) {
+                            Button(
+                                onClick = { authViewModel.signInWithGoogle(context) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Sign In with Google")
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { authViewModel.signOut() },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Sign Out")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Google Drive Backup & Sync Card
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Sync,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Google Drive Sync",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Save your 7-day plans, meal logs, symptom tracker, and detected allergies securely to Google Drive.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        authState.lastSyncMessage?.let { msg ->
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { authViewModel.backupToGoogleDrive() },
+                                enabled = !authState.isSyncing,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(imageVector = Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Backup")
+                            }
+
+                            OutlinedButton(
+                                onClick = { authViewModel.restoreFromGoogleDrive() },
+                                enabled = !authState.isSyncing,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(imageVector = Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Restore")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Dietary & Health Goals Configuration
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "Primary Health & Diet Goal",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(availableGoals) { goal ->
+                                FilterChip(
+                                    selected = selectedGoal == goal,
+                                    onClick = { selectedGoal = goal },
+                                    label = { Text(goal, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = "Culinary Background & Food Staples",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "These ensure generated meals feel culturally familiar, comforting, and use ingredients you actually keep at home.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = nativeCuisine,
+                            onValueChange = { nativeCuisine = it },
+                            label = { Text("Native / Preferred Cuisine") },
+                            placeholder = { Text("e.g. South Indian, Mediterranean, Mexican, East Asian") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = stapleFoods,
+                            onValueChange = { stapleFoods = it },
+                            label = { Text("Favorite Staple Foods") },
+                            placeholder = { Text("e.g. Rice, Lentils, Sourdough, Oats, Quinoa, Tofu") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = breakfastPreferences,
+                            onValueChange = { breakfastPreferences = it },
+                            label = { Text("Breakfast Preferences") },
+                            placeholder = { Text("e.g. Savory & warm, Smoothies, Eggs & Greens, Light coffee & nuts") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = typicalIngredients,
+                            onValueChange = { typicalIngredients = it },
+                            label = { Text("Typical Ingredients & Seasonings") },
+                            placeholder = { Text("e.g. Olive oil, Garlic, Ginger, Mustard seeds, Ghee, Avocado") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(modifier = Modifier.height(14.dp))
+                        OutlinedTextField(
+                            value = dailyCalories,
+                            onValueChange = { dailyCalories = it },
+                            label = { Text("Daily Calorie Target") },
+                            placeholder = { Text("e.g. 2400") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = customNotes,
+                            onValueChange = { customNotes = it },
+                            label = { Text("Additional Notes & Dietary Preferences") },
+                            placeholder = { Text("e.g. Low sodium, prefer batch-cooking for dinners, avoid nightshades") },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 3
+                        )
+
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(
+                            onClick = {
+                                mealHealthViewModel.updateProfile(
+                                    primaryGoal = selectedGoal,
+                                    nativeCuisine = nativeCuisine.trim(),
+                                    stapleFoods = stapleFoods.trim(),
+                                    breakfastPreferences = breakfastPreferences.trim(),
+                                    typicalIngredients = typicalIngredients.trim(),
+                                    customNotes = customNotes.trim(),
+                                    dailyCalories = dailyCalories.toIntOrNull()
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Save Preferences")
+                        }
+                    }
+                }
+            }
+
+            item {
+                Spacer(modifier = Modifier.height(60.dp))
+            }
+        }
+    }
+}

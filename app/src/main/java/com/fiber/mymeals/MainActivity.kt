@@ -1,0 +1,112 @@
+package com.fiber.mymeals
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.RestaurantMenu
+import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.fiber.mymeals.data.model.MealRecord
+import com.fiber.mymeals.ui.screens.GroceryListScreen
+import com.fiber.mymeals.ui.screens.HealthTrackerScreen
+import com.fiber.mymeals.ui.screens.LogMealScreen
+import com.fiber.mymeals.ui.screens.ProfileSettingsScreen
+import com.fiber.mymeals.ui.screens.WeeklyPlanScreen
+import com.fiber.mymeals.ui.theme.MyMealsTheme
+import com.fiber.mymeals.ui.viewmodel.AuthViewModel
+import com.fiber.mymeals.ui.viewmodel.MealHealthViewModel
+import com.fiber.mymeals.ui.viewmodel.PlanViewModel
+
+enum class NavDestination(val label: String, val icon: ImageVector) {
+    WEEKLY_PLAN("Plan", Icons.Default.DateRange),
+    GROCERY("Grocery", Icons.Default.ShoppingCart),
+    LOG_MEAL("Meals", Icons.Default.RestaurantMenu),
+    HEALTH("Health", Icons.Default.Favorite),
+    PROFILE("Profile", Icons.Default.Person)
+}
+
+class MainActivity : ComponentActivity() {
+
+    private val planViewModel: PlanViewModel by viewModels()
+    private val mealHealthViewModel: MealHealthViewModel by viewModels()
+    private val authViewModel: AuthViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            MyMealsTheme {
+                var currentDestination by remember { mutableStateOf(NavDestination.WEEKLY_PLAN) }
+                var mealToTrackHealth by remember { mutableStateOf<MealRecord?>(null) }
+
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    bottomBar = {
+                        NavigationBar {
+                            NavDestination.entries.forEach { destination ->
+                                NavigationBarItem(
+                                    selected = currentDestination == destination,
+                                    onClick = { currentDestination = destination },
+                                    icon = { Icon(destination.icon, contentDescription = destination.label) },
+                                    label = { Text(destination.label) }
+                                )
+                            }
+                        }
+                    }
+                ) { innerPadding ->
+                    when (currentDestination) {
+                        NavDestination.WEEKLY_PLAN -> {
+                            WeeklyPlanScreen(
+                                viewModel = planViewModel,
+                                onNavigateToLogMeal = { currentDestination = NavDestination.LOG_MEAL },
+                                modifier = Modifier.padding(innerPadding)
+                            )
+                        }
+                        NavDestination.GROCERY -> {
+                            GroceryListScreen(
+                                viewModel = planViewModel,
+                                modifier = Modifier.padding(innerPadding)
+                            )
+                        }
+                        NavDestination.LOG_MEAL -> {
+                            LogMealScreen(
+                                viewModel = mealHealthViewModel,
+                                onLogHealthForMeal = { meal ->
+                                    mealToTrackHealth = meal
+                                    currentDestination = NavDestination.HEALTH
+                                },
+                                modifier = Modifier.padding(innerPadding)
+                            )
+                        }
+                        NavDestination.HEALTH -> {
+                            HealthTrackerScreen(
+                                viewModel = mealHealthViewModel,
+                                preselectedMeal = mealToTrackHealth,
+                                onClearPreselectedMeal = { mealToTrackHealth = null },
+                                modifier = Modifier.padding(innerPadding)
+                            )
+                        }
+                        NavDestination.PROFILE -> {
+                            ProfileSettingsScreen(
+                                authViewModel = authViewModel,
+                                mealHealthViewModel = mealHealthViewModel,
+                                modifier = Modifier.padding(innerPadding)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

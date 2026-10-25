@@ -1,0 +1,747 @@
+package com.fiber.mymeals.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
+import com.fiber.mymeals.data.model.MealType
+import com.fiber.mymeals.data.model.PlannedMeal
+import com.fiber.mymeals.ui.viewmodel.PlanViewModel
+import com.fiber.mymeals.util.DateUtils
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WeeklyPlanScreen(
+    viewModel: PlanViewModel,
+    onNavigateToLogMeal: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activePlan by viewModel.activePlan.collectAsState()
+    val plannedMeals by viewModel.plannedMeals.collectAsState()
+    val selectedDayOffset by viewModel.selectedDayOffset.collectAsState()
+    val isLoading by viewModel.isLoading.collectAsState()
+    val customizingMealId by viewModel.customizingMealId.collectAsState()
+    val errorMessage by viewModel.errorMessage.collectAsState()
+
+    var mealToAdjust by remember { mutableStateOf<PlannedMeal?>(null) }
+    var selectedMealForRecipe by remember { mutableStateOf<PlannedMeal?>(null) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = "Weekly Meal Plan",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        activePlan?.let {
+                            Text(
+                                text = "Week of ${DateUtils.formatDate(it.weekStartDate)} (Resets Saturday)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = { viewModel.checkAndLoadPlan(forceRegenerate = true) },
+                        enabled = !isLoading
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Regenerate Week"
+                        )
+                    }
+                }
+            )
+        },
+        modifier = modifier
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            // Error banner
+            errorMessage?.let { error ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = error,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { viewModel.clearError() }) {
+                            Text("Dismiss")
+                        }
+                    }
+                }
+            }
+
+            // 7-day horizontal tab row (Saturday to Friday)
+            val currentOffset = remember { DateUtils.getCurrentDayOffsetFromSaturday() }
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items((0..6).toList()) { dayOffset ->
+                    val isSelected = dayOffset == selectedDayOffset
+                    val isToday = dayOffset == currentOffset
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { viewModel.selectDay(dayOffset) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                            containerColor = if (isToday) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                            labelColor = if (isToday) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = isSelected,
+                            borderColor = if (isToday && !isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        label = {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = DateUtils.getShortDayLabel(dayOffset),
+                                    fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                                if (isToday) {
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = if (isSelected)
+                                            MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.25f)
+                                        else
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "Today",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (isSelected)
+                                                MaterialTheme.colorScheme.onPrimary
+                                            else
+                                                MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+
+            if (isLoading) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = "Consulting AI Chef & Nutritionist...",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            } else {
+                val mealsForDay = plannedMeals.filter { it.dayOfWeek == selectedDayOffset }
+                    .sortedBy { it.mealType.ordinal }
+
+                if (mealsForDay.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "No meals generated for ${DateUtils.getDayLabel(selectedDayOffset)}",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(onClick = { viewModel.checkAndLoadPlan(forceRegenerate = true) }) {
+                                Text("Generate Weekly Plan with OpenAI")
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 80.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        item {
+                            Text(
+                                text = DateUtils.getDayLabel(selectedDayOffset),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+
+                        items(mealsForDay, key = { it.id }) { meal ->
+                            val isBeingCustomized = customizingMealId == meal.id
+                            MealCard(
+                                meal = meal,
+                                isUpdating = isBeingCustomized,
+                                onClick = {
+                                    if (!isBeingCustomized) selectedMealForRecipe = meal
+                                },
+                                onCheckChanged = { checked ->
+                                    if (checked && meal.adjustmentFeedback.isNullOrBlank()) {
+                                        // Open adjustment prompt sheet
+                                        mealToAdjust = meal
+                                    } else {
+                                        viewModel.toggleMealCompletion(meal, checked, meal.adjustmentFeedback)
+                                    }
+                                },
+                                onAdjustClick = {
+                                    mealToAdjust = meal
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Modal Sheet / Dialog for feedback and adjustments
+    mealToAdjust?.let { meal ->
+        MealAdjustmentDialog(
+            meal = meal,
+            onDismiss = { mealToAdjust = null },
+            onSaveAndComplete = { feedback ->
+                viewModel.toggleMealCompletion(meal, isCompleted = true, adjustmentFeedback = feedback)
+                mealToAdjust = null
+            },
+            onRegenerateWithFeedback = { feedback ->
+                viewModel.customizeMeal(meal, feedback) { updated ->
+                    if (updated != null && selectedMealForRecipe?.id == updated.id) {
+                        selectedMealForRecipe = updated
+                    }
+                }
+                mealToAdjust = null
+            }
+        )
+    }
+
+    // Modal Bottom Sheet / Dialog for Recipe & Instructions
+    selectedMealForRecipe?.let { meal ->
+        RecipeDetailDialog(
+            meal = meal,
+            onDismiss = { selectedMealForRecipe = null },
+            onAdjust = {
+                mealToAdjust = meal
+            }
+        )
+    }
+}
+
+@Composable
+fun MealCard(
+    meal: PlannedMeal,
+    isUpdating: Boolean = false,
+    onClick: () -> Unit,
+    onCheckChanged: (Boolean) -> Unit,
+    onAdjustClick: () -> Unit
+) {
+    Card(
+        onClick = onClick,
+        colors = CardDefaults.cardColors(
+            containerColor = if (meal.isCompleted)
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+            else
+                MaterialTheme.colorScheme.surface
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (meal.isCompleted) 1.dp else 2.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            if (isUpdating) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Updating this meal with AI...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Checkbox(
+                    checked = meal.isCompleted,
+                    onCheckedChange = onCheckChanged,
+                    enabled = !isUpdating
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = meal.mealType.name,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = meal.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        textDecoration = if (meal.isCompleted) TextDecoration.LineThrough else TextDecoration.None
+                    )
+                }
+                IconButton(
+                    onClick = onAdjustClick,
+                    enabled = !isUpdating
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AddComment,
+                        contentDescription = "Adjust or Add Feedback",
+                        tint = MaterialTheme.colorScheme.secondary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = meal.description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (meal.ingredients.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Ingredients: " + meal.ingredients.joinToString(", "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline
+                )
+            }
+
+            // Macros & Nutrition chips
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                meal.estimatedCalories?.let {
+                    NutritionBadge(label = "$it kcal")
+                }
+                meal.estimatedSugarGrams?.let {
+                    NutritionBadge(label = "Sugar: ${it}g")
+                }
+                meal.estimatedProteinGrams?.let {
+                    NutritionBadge(label = "Protein: ${it}g")
+                }
+            }
+
+            if (meal.rationale.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "💡 " + meal.rationale,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+            }
+
+            // User adjustments feedback tag
+            if (!meal.adjustmentFeedback.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Your adjustment: ${meal.adjustmentFeedback}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NutritionBadge(label: String) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        modifier = Modifier.padding(vertical = 2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
+fun MealAdjustmentDialog(
+    meal: PlannedMeal,
+    onDismiss: () -> Unit,
+    onSaveAndComplete: (String) -> Unit,
+    onRegenerateWithFeedback: (String) -> Unit
+) {
+    var feedbackText by remember { mutableStateOf(meal.adjustmentFeedback ?: "") }
+    val quickOptions = listOf(
+        "Make it spicier",
+        "Higher protein",
+        "Fewer carbs",
+        "Faster recipe (<15m)",
+        "Swap protein source",
+        "Substituted ingredients",
+        "Smaller portion",
+        "Larger portion"
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Customize or Adjust Meal",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item {
+                    Text(
+                        text = "Update '${meal.title}' with your preferences (e.g. 'Make it dairy-free', 'Swap chicken for tofu', 'I want a soup instead'), or mark it as eaten with your notes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                item {
+                    // Quick choice chips
+                    Text(
+                        text = "Quick preference tags:",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(quickOptions) { option ->
+                            SuggestionChip(
+                                onClick = {
+                                    feedbackText = if (feedbackText.isBlank()) option else "$feedbackText; $option"
+                                },
+                                label = { Text(option, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
+
+                item {
+                    OutlinedTextField(
+                        value = feedbackText,
+                        onValueChange = { feedbackText = it },
+                        label = { Text("Meal Preferences / Feedback") },
+                        placeholder = { Text("e.g. Swap rice for cauliflower rice, make it high protein, or suggest a quick pasta") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 3
+                    )
+                }
+
+                item {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                if (feedbackText.isNotBlank()) {
+                                    onRegenerateWithFeedback(feedbackText.trim())
+                                }
+                            },
+                            enabled = feedbackText.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Update Meal with AI")
+                        }
+                        OutlinedButton(
+                            onClick = { onSaveAndComplete(feedbackText.trim()) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Mark as Eaten with Notes")
+                        }
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Cancel")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {}
+    )
+}
+
+@Composable
+fun RecipeDetailDialog(
+    meal: PlannedMeal,
+    onDismiss: () -> Unit,
+    onAdjust: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(
+                    text = meal.mealType.name,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = meal.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                item {
+                    Text(
+                        text = meal.description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                // Time & servings
+                item {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        meal.prepTimeMinutes?.let { NutritionBadge("Prep: ${it}m") }
+                        meal.cookTimeMinutes?.let { NutritionBadge("Cook: ${it}m") }
+                        meal.servings?.let { NutritionBadge("Servings: $it") }
+                        meal.estimatedCalories?.let { NutritionBadge("$it kcal") }
+                    }
+                }
+
+                // Macros
+                item {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        meal.estimatedProteinGrams?.let { NutritionBadge("Protein: ${it}g") }
+                        meal.estimatedCarbsGrams?.let { NutritionBadge("Carbs: ${it}g") }
+                        meal.estimatedFatGrams?.let { NutritionBadge("Fat: ${it}g") }
+                        meal.estimatedSugarGrams?.let { NutritionBadge("Sugar: ${it}g") }
+                    }
+                }
+
+                // Ingredients
+                item {
+                    Text(
+                        text = "🛒 Ingredients",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (meal.ingredients.isEmpty()) {
+                    item {
+                        Text(
+                            text = "No ingredients listed.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+                } else {
+                    items(meal.ingredients) { ing ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "• ",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = ing,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+
+                // Step-by-step Instructions
+                item {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "👨‍🍳 Cooking Instructions",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (meal.instructions.isEmpty()) {
+                    item {
+                        Text(
+                            text = "Prepare and cook according to ingredients. Tap 'Regenerate' on the plan to populate detailed AI instructions.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+                } else {
+                    items(meal.instructions.indices.toList()) { index ->
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            modifier = Modifier.padding(vertical = 3.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "${index + 1}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = meal.instructions[index],
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                if (meal.rationale.isNotBlank()) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.4f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "💡 Health Rationale: ${meal.rationale}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+
+                item {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Close")
+                        }
+                        Button(
+                            onClick = onAdjust,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Customize")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {}
+    )
+}
