@@ -6,8 +6,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,6 +38,7 @@ fun ProfileSettingsScreen(
     var stapleFoods by remember { mutableStateOf(profile?.stapleFoods ?: "") }
     var breakfastPreferences by remember { mutableStateOf(profile?.breakfastPreferences ?: "") }
     var typicalIngredients by remember { mutableStateOf(profile?.typicalIngredients ?: "") }
+    var preferredRecipeSources by remember { mutableStateOf(profile?.preferredRecipeSources ?: "") }
     var customNotes by remember { mutableStateOf(profile?.customNotes ?: "") }
     var dailyCalories by remember { mutableStateOf(profile?.dailyCalorieTarget?.toString() ?: "2200") }
 
@@ -50,6 +49,7 @@ fun ProfileSettingsScreen(
             stapleFoods = it.stapleFoods
             breakfastPreferences = it.breakfastPreferences
             typicalIngredients = it.typicalIngredients
+            preferredRecipeSources = it.preferredRecipeSources
             customNotes = it.customNotes
             dailyCalories = it.dailyCalorieTarget?.toString() ?: "2200"
         }
@@ -118,7 +118,7 @@ fun ProfileSettingsScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = if (authState.isSignedIn) (authState.userEmail ?: "") else "Sign in to backup meals to Google Drive",
+                                    text = if (authState.isSignedIn) (authState.userEmail ?: "") else "Sign in to sync your account across devices",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -145,7 +145,7 @@ fun ProfileSettingsScreen(
                 }
             }
 
-            // Google Drive Backup & Sync Card
+            // Backend account sync
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth()
@@ -159,7 +159,7 @@ fun ProfileSettingsScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Google Drive Sync",
+                                text = "Account Sync",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -167,7 +167,7 @@ fun ProfileSettingsScreen(
 
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Save your 7-day plans, meal logs, symptom tracker, and detected allergies securely to Google Drive.",
+                            text = "Sync your meal plan and preferences with your MyMeals account.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -182,29 +182,14 @@ fun ProfileSettingsScreen(
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Button(
+                            onClick = { authViewModel.syncNow() },
+                            enabled = !authState.isSyncing && authState.isSignedIn,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Button(
-                                onClick = { authViewModel.backupToGoogleDrive() },
-                                enabled = !authState.isSyncing,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(imageVector = Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Backup")
-                            }
-
-                            OutlinedButton(
-                                onClick = { authViewModel.restoreFromGoogleDrive() },
-                                enabled = !authState.isSyncing,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(imageVector = Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Restore")
-                            }
+                            Icon(imageVector = Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Sync Now")
                         }
                     }
                 }
@@ -283,6 +268,27 @@ fun ProfileSettingsScreen(
                         )
 
                         Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = "Preferred Recipe Sources",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "When generating meal recipes, OpenAI will draw culinary inspiration, cooking styles, and techniques from these websites/sources.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = preferredRecipeSources,
+                            onValueChange = { preferredRecipeSources = it },
+                            label = { Text("Preferred Recipe Websites / Sources") },
+                            placeholder = { Text("e.g. allrecipes.com, seriouseats.com, nytcooking.com, minimalistbaker.com") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(modifier = Modifier.height(14.dp))
                         OutlinedTextField(
                             value = dailyCalories,
                             onValueChange = { dailyCalories = it },
@@ -310,6 +316,7 @@ fun ProfileSettingsScreen(
                                     stapleFoods = stapleFoods.trim(),
                                     breakfastPreferences = breakfastPreferences.trim(),
                                     typicalIngredients = typicalIngredients.trim(),
+                                    preferredRecipeSources = preferredRecipeSources.trim(),
                                     customNotes = customNotes.trim(),
                                     dailyCalories = dailyCalories.toIntOrNull()
                                 )

@@ -1,0 +1,252 @@
+{% extends "base.html" %}
+
+{% block title %}Weekly Meal Plan - MyMeals{% endblock %}
+
+{% block content %}
+<div>
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between mb-8">
+        <div>
+            <h1 class="text-3xl font-extrabold text-gray-900 tracking-tight">Weekly Meal Plan</h1>
+            {% if plan %}
+            <p class="text-sm text-gray-500 mt-1">
+                Week starting Saturday &bull; {{ plan.summary }}
+            </p>
+            {% else %}
+            <p class="text-sm text-gray-500 mt-1">No plan generated yet. Generate one here to sync it with your Android app.</p>
+            {% endif %}
+        </div>
+        <div class="mt-4 sm:mt-0 flex space-x-3">
+            <button id="generate-plan-button" onclick="generateWeeklyPlan()" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg transition text-sm disabled:opacity-60 disabled:cursor-wait">
+                {% if plan %}Regenerate Plan{% else %}Generate Plan{% endif %}
+            </button>
+            <a href="/groceries" class="px-4 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold rounded-lg border border-emerald-200 transition text-sm">
+                View Grocery List ({{ groceries|length }} items)
+            </a>
+        </div>
+    </div>
+
+    <p id="generate-plan-status" class="hidden mb-6 text-sm" role="status" aria-live="polite"></p>
+
+    {% if not plan or not meals %}
+    <div class="bg-white rounded-2xl border border-gray-200 p-12 text-center max-w-lg mx-auto">
+        <span class="text-4xl block mb-3">📅</span>
+        <h3 class="text-lg font-bold text-gray-900 mb-1">No Active Meal Plan</h3>
+        <p class="text-sm text-gray-500 mb-6">Your generated plan will also appear in the Android app when signed in with this Google account.</p>
+        <a href="/preferences" class="inline-block px-5 py-2.5 bg-emerald-600 text-white font-bold rounded-lg text-sm shadow-sm hover:bg-emerald-700 transition">
+            Set Culinary Preferences
+        </a>
+    </div>
+    {% else %}
+    <!-- Day tabs -->
+    <div class="mb-6 flex space-x-2 overflow-x-auto pb-2 border-b border-gray-200">
+        {% set days = ["Saturday", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday"] %}
+        {% for day_name in days %}
+        {% set offset = loop.index0 %}
+        <button onclick="showDay({{ offset }})" id="tab-btn-{{ offset }}" class="day-tab px-4 py-2 rounded-lg text-sm font-semibold whitespace-nowrap transition {% if offset == 0 %}bg-emerald-600 text-white{% else %}bg-white text-gray-700 hover:bg-gray-100{% endif %}">
+            {{ day_name }}
+        </button>
+        {% endfor %}
+    </div>
+
+    <!-- Day meals containers -->
+    {% for offset in range(7) %}
+    <div id="day-container-{{ offset }}" class="day-content {% if offset != 0 %}hidden{% endif %} space-y-6">
+        {% set day_meals = meals | selectattr('day_of_week', 'equalto', offset) | list %}
+        {% if day_meals|length == 0 %}
+        <div class="bg-white p-8 rounded-xl border border-gray-200 text-center text-gray-500 text-sm">
+            No meals recorded for this day yet.
+        </div>
+        {% else %}
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {% for meal in day_meals %}
+            <div class="bg-white rounded-2xl border border-gray-200 shadow-sm p-6 flex flex-col justify-between hover:shadow-md transition {% if meal.is_completed %}opacity-60 bg-gray-50{% endif %}">
+                <div>
+                    <div class="flex items-center justify-between mb-2">
+                        <span class="text-xs font-bold uppercase tracking-wider text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-md">
+                            {{ meal.meal_type }}
+                        </span>
+                        <label class="flex items-center space-x-1.5 text-xs text-gray-500 cursor-pointer">
+                            <input type="checkbox" onchange="toggleMealComplete({{ meal.id }}, this.checked)" {% if meal.is_completed %}checked{% endif %} class="rounded text-emerald-600 focus:ring-emerald-500">
+                            <span>Eaten</span>
+                        </label>
+                    </div>
+
+                    <h3 class="text-lg font-bold text-gray-900 mb-1 leading-snug">{{ meal.title }}</h3>
+                    <p class="text-xs text-gray-500 mb-4">{{ meal.description }}</p>
+
+                    <!-- Time & macros -->
+                    <div class="flex flex-wrap gap-1.5 mb-4 text-xs">
+                        {% if meal.prep_time_minutes %}
+                        <span class="bg-gray-100 text-gray-700 px-2 py-0.5 rounded font-medium">Prep: {{ meal.prep_time_minutes }}m</span>
+                        {% endif %}
+                        {% if meal.cook_time_minutes %}
+                        <span class="bg-gray-100 text-gray-700 px-2 py-0.5 rounded font-medium">Cook: {{ meal.cook_time_minutes }}m</span>
+                        {% endif %}
+                        {% if meal.estimated_calories %}
+                        <span class="bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded font-semibold">{{ meal.estimated_calories }} kcal</span>
+                        {% endif %}
+                        {% if meal.estimated_protein_grams %}
+                        <span class="bg-blue-50 text-blue-700 px-2 py-0.5 rounded font-medium">P: {{ meal.estimated_protein_grams }}g</span>
+                        {% endif %}
+                        {% if meal.estimated_sugar_grams %}
+                        <span class="bg-amber-50 text-amber-700 px-2 py-0.5 rounded font-medium">Sugar: {{ meal.estimated_sugar_grams }}g</span>
+                        {% endif %}
+                    </div>
+
+                    <!-- Ingredients -->
+                    <div class="mb-4">
+                        <h4 class="text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">Ingredients</h4>
+                        <ul class="text-xs text-gray-600 space-y-1 list-disc list-inside">
+                            {% for ing in meal.ingredients %}
+                            <li>{{ ing }}</li>
+                            {% endfor %}
+                        </ul>
+                    </div>
+
+                    <!-- Instructions -->
+                    {% if meal.instructions %}
+                    <div class="mb-4">
+                        <h4 class="text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">Recipe Steps</h4>
+                        <ol class="text-xs text-gray-600 space-y-1.5 list-decimal list-inside">
+                            {% for step in meal.instructions %}
+                            <li class="pl-1">{{ step }}</li>
+                            {% endfor %}
+                        </ol>
+                    </div>
+                    {% endif %}
+
+                    {% if meal.rationale %}
+                    <div class="p-3 bg-amber-50 rounded-lg text-xs text-amber-800 mb-3 border border-amber-100">
+                        <strong>💡 Rationale:</strong> {{ meal.rationale }}
+                    </div>
+                    {% endif %}
+
+                    <details class="mb-3 border-t border-gray-100 pt-3">
+                        <summary class="cursor-pointer text-sm font-semibold text-emerald-700">Customize recipe</summary>
+                        <form class="mt-3 space-y-2" onsubmit="customizeMeal(event, {{ offset }}, '{{ meal.meal_type }}')">
+                            <textarea required rows="2" maxlength="1000" placeholder="What would you like changed?" class="meal-feedback w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"></textarea>
+                            <button class="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700">Update recipe</button>
+                        </form>
+                    </details>
+                    <form class="flex gap-2" onsubmit="updateRecipeSource(event, {{ offset }}, '{{ meal.meal_type }}')">
+                        <input type="url" value="{{ meal.source_url or '' }}" placeholder="Recipe source URL" class="recipe-source min-w-0 flex-1 rounded-lg border border-gray-300 px-2 py-1.5 text-xs">
+                        <button class="rounded-lg border border-gray-300 px-2 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50">Save link</button>
+                    </form>
+                </div>
+
+                {% if meal.source_url %}
+                <div class="pt-3 border-t border-gray-100 flex justify-end">
+                    <a href="{{ meal.source_url }}" target="_blank" class="text-xs text-emerald-600 font-semibold hover:underline flex items-center">
+                        🔗 Open Recipe Link &rarr;
+                    </a>
+                </div>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+    </div>
+    {% endfor %}
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    async function generateWeeklyPlan() {
+        const button = document.getElementById('generate-plan-button');
+        const status = document.getElementById('generate-plan-status');
+        button.disabled = true;
+        button.textContent = 'Generating...';
+        status.classList.remove('hidden', 'text-red-600', 'text-emerald-700');
+        status.classList.add('text-gray-600');
+        status.textContent = 'Creating your personalized 7-day plan. This can take a minute.';
+
+        try {
+            const response = await fetch('/api/plans/generate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ force_regenerate: true })
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.detail || 'Plan generation failed.');
+            status.classList.remove('text-gray-600');
+            status.classList.add('text-emerald-700');
+            status.textContent = 'Plan generated. Reloading...';
+            window.location.reload();
+        } catch (error) {
+            button.disabled = false;
+            button.textContent = '{{ "Regenerate Plan" if plan else "Generate Plan" }}';
+            status.classList.remove('text-gray-600');
+            status.classList.add('text-red-600');
+            status.textContent = error.message;
+        }
+    }
+
+    async function customizeMeal(event, dayOffset, mealType) {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const button = form.querySelector('button');
+        button.disabled = true;
+        try {
+            const response = await fetch(`/api/plans/current/meals/${dayOffset}/${mealType.toLowerCase()}/customize`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ feedback: form.querySelector('.meal-feedback').value })
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.detail || 'Could not customize this recipe.');
+            window.location.reload();
+        } catch (error) {
+            alert(error.message);
+            button.disabled = false;
+        }
+    }
+
+    async function updateRecipeSource(event, dayOffset, mealType) {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const button = form.querySelector('button');
+        button.disabled = true;
+        try {
+            const response = await fetch(`/api/plans/current/meals/${dayOffset}/${mealType.toLowerCase()}/source`, {
+                method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ source_url: form.querySelector('.recipe-source').value || null })
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.detail || 'Could not update recipe link.');
+            window.location.reload();
+        } catch (error) {
+            alert(error.message);
+            button.disabled = false;
+        }
+    }
+
+    function showDay(offset) {
+        document.querySelectorAll('.day-content').forEach(el => el.classList.add('hidden'));
+        document.querySelectorAll('.day-tab').forEach(el => {
+            el.classList.remove('bg-emerald-600', 'text-white');
+            el.classList.add('bg-white', 'text-gray-700');
+        });
+
+        const activeContainer = document.getElementById('day-container-' + offset);
+        if (activeContainer) activeContainer.classList.remove('hidden');
+
+        const activeTab = document.getElementById('tab-btn-' + offset);
+        if (activeTab) {
+            activeTab.classList.add('bg-emerald-600', 'text-white');
+            activeTab.classList.remove('bg-white', 'text-gray-700');
+        }
+    }
+
+    function toggleMealComplete(mealId, completed) {
+        fetch(`/api/meals/${mealId}/complete`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ is_completed: completed })
+        })
+        .then(res => res.json())
+        .then(() => location.reload())
+        .catch(err => alert('Update failed: ' + err));
+    }
+</script>
+{% endblock %}

@@ -13,6 +13,9 @@ class MealHealthViewModel(application: Application) : AndroidViewModel(applicati
     private val db = MealDatabase.getDatabase(application)
     private val repository = MealRepository(db)
 
+    private val _errorMessage = MutableStateFlow<String?>(null)
+    val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+
     val meals: StateFlow<List<MealRecord>> = repository.allMealRecords
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -36,18 +39,24 @@ class MealHealthViewModel(application: Application) : AndroidViewModel(applicati
         sugarGrams: Float?
     ) {
         viewModelScope.launch {
-            repository.logMeal(
-                MealRecord(
-                    title = title,
-                    description = description,
-                    source = source,
-                    restaurantName = restaurantName,
-                    ingredients = ingredients,
-                    adjustments = adjustments,
-                    calories = calories,
-                    sugarGrams = sugarGrams
+            try {
+                val profile = repository.getProfileSync()
+                repository.logMeal(
+                    MealRecord(
+                        title = title,
+                        description = description,
+                        source = source,
+                        restaurantName = restaurantName,
+                        ingredients = ingredients,
+                        adjustments = adjustments,
+                        calories = calories,
+                        sugarGrams = sugarGrams
+                    ),
+                    profile?.lastIdToken
                 )
-            )
+            } catch (e: Exception) {
+                _errorMessage.value = e.localizedMessage ?: "Could not log meal."
+            }
         }
     }
 
@@ -63,37 +72,58 @@ class MealHealthViewModel(application: Application) : AndroidViewModel(applicati
         feedbackNotes: String
     ) {
         viewModelScope.launch {
-            repository.logHealthResponse(
-                HealthLog(
-                    mealRecordId = mealRecordId,
-                    mealTitle = mealTitle,
-                    energyLevel = energyLevel,
-                    digestionStatus = digestionStatus,
-                    bloodSugarStatus = bloodSugarStatus,
-                    bloodSugarValue = bloodSugarValue,
-                    weight = weight,
-                    symptoms = symptoms,
-                    feedbackNotes = feedbackNotes
+            try {
+                val profile = repository.getProfileSync()
+                repository.logHealthResponse(
+                    HealthLog(
+                        mealRecordId = mealRecordId,
+                        mealTitle = mealTitle,
+                        energyLevel = energyLevel,
+                        digestionStatus = digestionStatus,
+                        bloodSugarStatus = bloodSugarStatus,
+                        bloodSugarValue = bloodSugarValue,
+                        weight = weight,
+                        symptoms = symptoms,
+                        feedbackNotes = feedbackNotes
+                    ),
+                    profile?.lastIdToken
                 )
-            )
+            } catch (e: Exception) {
+                _errorMessage.value = e.localizedMessage ?: "Could not save health check-in."
+            }
         }
     }
 
     fun confirmAllergy(id: Long) {
         viewModelScope.launch {
-            repository.confirmAllergy(id)
+            try {
+                val token = repository.getProfileSync()?.lastIdToken
+                repository.confirmAllergy(id, token)
+            } catch (e: Exception) {
+                _errorMessage.value = e.localizedMessage ?: "Could not confirm allergy."
+            }
         }
     }
 
     fun dismissAllergy(id: Long) {
         viewModelScope.launch {
-            repository.dismissAllergy(id)
+            try {
+                val token = repository.getProfileSync()?.lastIdToken
+                repository.dismissAllergy(id, token)
+            } catch (e: Exception) {
+                _errorMessage.value = e.localizedMessage ?: "Could not update allergy."
+            }
         }
     }
 
     fun addManualAllergy(allergen: String, notes: String) {
         viewModelScope.launch {
-            repository.addManualAllergy(allergen, notes)
+            try {
+                val token = repository.getProfileSync()?.lastIdToken
+                repository.addManualAllergy(allergen, notes, token)
+            } catch (e: Exception) {
+                _errorMessage.value = e.localizedMessage ?: "Could not add allergy."
+            }
         }
     }
 
@@ -103,22 +133,30 @@ class MealHealthViewModel(application: Application) : AndroidViewModel(applicati
         stapleFoods: String,
         breakfastPreferences: String,
         typicalIngredients: String,
+        preferredRecipeSources: String,
         customNotes: String,
         dailyCalories: Int?
     ) {
         viewModelScope.launch {
             val current = repository.getProfileSync() ?: UserProfile()
-            repository.updateProfile(
-                current.copy(
-                    primaryGoal = primaryGoal,
-                    nativeCuisine = nativeCuisine,
-                    stapleFoods = stapleFoods,
-                    breakfastPreferences = breakfastPreferences,
-                    typicalIngredients = typicalIngredients,
-                    customNotes = customNotes,
-                    dailyCalorieTarget = dailyCalories
-                )
+            val updated = current.copy(
+                primaryGoal = primaryGoal,
+                nativeCuisine = nativeCuisine,
+                stapleFoods = stapleFoods,
+                breakfastPreferences = breakfastPreferences,
+                typicalIngredients = typicalIngredients,
+                preferredRecipeSources = preferredRecipeSources,
+                customNotes = customNotes,
+                dailyCalorieTarget = dailyCalories
             )
+            repository.updateProfile(updated)
+
+            // Sync updated preferences with backend PostgreSQL service
+            val idToken = updated.lastIdToken
+            if (!idToken.isNullOrBlank()) {
+                val backendService = com.fiber.mymeals.data.remote.BackendApiService()
+                backendService.syncPreferences(idToken, updated)
+            }
         }
     }
 }

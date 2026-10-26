@@ -5,6 +5,8 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.fiber.mymeals.data.model.*
 
 @Database(
@@ -17,7 +19,7 @@ import com.fiber.mymeals.data.model.*
         AllergyIntoleranceRecord::class,
         UserProfile::class
     ],
-    version = 4,
+    version = 8,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -31,6 +33,41 @@ abstract class MealDatabase : RoomDatabase() {
     abstract fun profileDao(): ProfileDao
 
     companion object {
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE user_profile_new (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        displayName TEXT NOT NULL,
+                        email TEXT NOT NULL,
+                        photoUrl TEXT,
+                        lastIdToken TEXT,
+                        primaryGoal TEXT NOT NULL,
+                        nativeCuisine TEXT NOT NULL,
+                        stapleFoods TEXT NOT NULL,
+                        breakfastPreferences TEXT NOT NULL,
+                        typicalIngredients TEXT NOT NULL,
+                        preferredRecipeSources TEXT NOT NULL,
+                        customNotes TEXT NOT NULL,
+                        dailyCalorieTarget INTEGER
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    INSERT INTO user_profile_new (
+                        id, displayName, email, photoUrl, lastIdToken, primaryGoal,
+                        nativeCuisine, stapleFoods, breakfastPreferences, typicalIngredients,
+                        preferredRecipeSources, customNotes, dailyCalorieTarget
+                    )
+                    SELECT id, displayName, email, photoUrl, lastIdToken, primaryGoal,
+                        nativeCuisine, stapleFoods, breakfastPreferences, typicalIngredients,
+                        preferredRecipeSources, customNotes, dailyCalorieTarget
+                    FROM user_profile
+                """.trimIndent())
+                db.execSQL("DROP TABLE user_profile")
+                db.execSQL("ALTER TABLE user_profile_new RENAME TO user_profile")
+            }
+        }
+
         @Volatile
         private var INSTANCE: MealDatabase? = null
 
@@ -40,7 +77,8 @@ abstract class MealDatabase : RoomDatabase() {
                     context.applicationContext,
                     MealDatabase::class.java,
                     "mymeals_database"
-                ).fallbackToDestructiveMigration(dropAllTables = true)
+                ).addMigrations(MIGRATION_7_8)
+                    .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                 INSTANCE = instance
                 instance

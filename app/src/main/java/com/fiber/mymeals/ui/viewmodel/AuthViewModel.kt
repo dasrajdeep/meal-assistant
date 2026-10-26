@@ -7,10 +7,15 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import com.fiber.mymeals.BuildConfig
-import com.fiber.mymeals.data.drive.GoogleDriveService
 import com.fiber.mymeals.data.local.MealDatabase
+import com.fiber.mymeals.data.model.GroceryItem
+import com.fiber.mymeals.data.model.MealType
+import com.fiber.mymeals.data.model.PlannedMeal
 import com.fiber.mymeals.data.model.UserProfile
+import com.fiber.mymeals.data.model.WeeklyPlan
+import com.fiber.mymeals.data.repository.MealRepository
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,7 +35,6 @@ data class AuthState(
 
 class AuthViewModel(application: Application) : AndroidViewModel(application) {
     private val db = MealDatabase.getDatabase(application)
-    private val driveService = GoogleDriveService(application, db)
     private val credentialManager = CredentialManager.create(application)
 
     private val _authState = MutableStateFlow(AuthState())
@@ -44,7 +48,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     isSignedIn = true,
                     userName = profile.displayName,
                     userEmail = profile.email,
-                    userPhotoUrl = profile.photoUrl
+                    userPhotoUrl = profile.photoUrl,
+                    idToken = profile.lastIdToken
                 )
             }
         }
@@ -85,22 +90,122 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     val photoUriString = googleIdTokenCredential.profilePictureUri?.toString()
 
                     _authState.value = _authState.value.copy(
-                        isSignedIn = true,
                         userName = name,
                         userEmail = email,
                         userPhotoUrl = photoUriString,
                         idToken = idToken,
-                        lastSyncMessage = "Signed in as $name"
+                        isSyncing = true,
+                        lastSyncMessage = "Syncing your meal plan..."
                     )
 
                     // Persist to user profile
                     val currentProfile = db.profileDao().getProfileSync() ?: UserProfile()
-                    db.profileDao().saveProfile(
-                        currentProfile.copy(
-                            displayName = name,
-                            email = email,
-                            photoUrl = photoUriString
-                        )
+                    val updatedProfile = currentProfile.copy(
+                        displayName = name,
+                        email = email,
+                        photoUrl = photoUriString,
+                        lastIdToken = idToken
+                    )
+                    db.profileDao().saveProfile(updatedProfile)
+
+                    // Sync with backend API
+                    var importedSharedPlan = false
+                    var synchronizedSharedPlan = false
+                    if (idToken.isNotBlank()) {
+                        val apiService = com.fiber.mymeals.data.remote.BackendApiService()
+                        apiService.verifyToken(idToken)
+
+                        // If user has local preferences, push them; otherwise fetch from remote
+                        val remotePrefs = apiService.fetchPreferences(idToken)
+                        if (remotePrefs != null && updatedProfile.nativeCuisine.isBlank() && remotePrefs.nativeCuisine.isNotBlank()) {
+                            // Adopt remote preferences
+                            val mergedProfile = updatedProfile.copy(
+                                primaryGoal = remotePrefs.primaryGoal,
+                                nativeCuisine = remotePrefs.nativeCuisine,
+                                stapleFoods = remotePrefs.stapleFoods,
+                                breakfastPreferences = remotePrefs.breakfastPreferences,
+                                typicalIngredients = remotePrefs.typicalIngredients,
+                                preferredRecipeSources = remotePrefs.preferredRecipeSources,
+                                customNotes = remotePrefs.customNotes,
+                                dailyCalorieTarget = remotePrefs.dailyCalories
+                            )
+                            db.profileDao().saveProfile(mergedProfile)
+                        } else {
+                            apiService.syncPreferences(idToken, updatedProfile)
+                        }
+
+                        val remotePlan = apiService.fetchCurrentPlan(idToken)
+                        if (remotePlan != null) {
+                            db.withTransaction {
+                                val planDao = db.weeklyPlanDao()
+                                val previousPlan = planDao.getPlanForStartDate(remotePlan.weekStartDate)
+                                val localPlan = WeeklyPlan(
+                                    id = previousPlan?.id ?: 0,
+                                    weekStartDate = remotePlan.weekStartDate,
+                                    summary = remotePlan.summary,
+                                    isActive = true
+                                )
+                                val planId = planDao.insertPlan(localPlan)
+                                planDao.deactivateOtherPlans(planId)
+
+                                if (previousPlan != null) {
+                                    db.plannedMealDao().deleteMealsForPlan(previousPlan.id)
+                                    db.groceryDao().clearItemsForPlan(previousPlan.id)
+                                }
+
+                                db.plannedMealDao().insertMeals(remotePlan.meals.map { meal ->
+                                    val mealType = try {
+                                        MealType.valueOf(meal.mealType.uppercase())
+                                    } catch (_: IllegalArgumentException) {
+                                        MealType.LUNCH
+                                    }
+                                    PlannedMeal(
+                                        weeklyPlanId = planId,
+                                        dayOfWeek = meal.dayOfWeek,
+                                        mealType = mealType,
+                                        title = meal.title,
+                                        description = meal.description,
+                                        ingredients = meal.ingredients,
+                                        instructions = meal.instructions,
+                                        prepTimeMinutes = meal.prepTimeMinutes,
+                                        cookTimeMinutes = meal.cookTimeMinutes,
+                                        servings = meal.servings,
+                                        estimatedCalories = meal.estimatedCalories,
+                                        estimatedSugarGrams = meal.estimatedSugarGrams,
+                                        estimatedProteinGrams = meal.estimatedProteinGrams,
+                                        estimatedCarbsGrams = meal.estimatedCarbsGrams,
+                                        estimatedFatGrams = meal.estimatedFatGrams,
+                                        rationale = meal.rationale,
+                                        sourceUrl = meal.sourceUrl,
+                                        isCompleted = meal.isCompleted,
+                                        adjustmentFeedback = meal.adjustmentFeedback
+                                    )
+                                })
+
+                                db.groceryDao().insertItems(remotePlan.groceries.map { grocery ->
+                                    GroceryItem(
+                                        weeklyPlanId = planId,
+                                        name = grocery.name,
+                                        quantity = grocery.quantity,
+                                        category = grocery.category,
+                                        isPurchased = grocery.isPurchased
+                                    )
+                                })
+                            }
+                            importedSharedPlan = true
+                        } else {
+                            synchronizedSharedPlan = MealRepository(db).syncWithBackend(idToken)
+                        }
+                    }
+
+                    _authState.value = _authState.value.copy(
+                        isSignedIn = true,
+                        isSyncing = false,
+                        lastSyncMessage = if (importedSharedPlan || synchronizedSharedPlan) {
+                            "Signed in as $name. Shared meal plan synced."
+                        } else {
+                            "Signed in as $name. No local or shared plan found."
+                        }
                     )
                 }
             } catch (e: Exception) {
@@ -110,7 +215,118 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     "Sign-in error: ${e.localizedMessage}"
                 }
                 _authState.value = _authState.value.copy(
+                    isSyncing = false,
                     lastSyncMessage = msg
+                )
+            }
+        }
+    }
+
+    fun syncNow() {
+        viewModelScope.launch {
+            val profile = db.profileDao().getProfileSync()
+            val token = _authState.value.idToken ?: profile?.lastIdToken
+            if (token.isNullOrBlank()) {
+                _authState.value = _authState.value.copy(lastSyncMessage = "Please sign in to sync data.")
+                return@launch
+            }
+
+            _authState.value = _authState.value.copy(isSyncing = true, lastSyncMessage = "Syncing with database...")
+            try {
+                val currentProfile = profile ?: UserProfile()
+                val apiService = com.fiber.mymeals.data.remote.BackendApiService()
+                val repo = MealRepository(db)
+
+                // Check if remote preferences exist and are newer
+                val remotePrefs = apiService.fetchPreferences(token)
+                if (remotePrefs != null && currentProfile.nativeCuisine.isBlank() && remotePrefs.nativeCuisine.isNotBlank()) {
+                    val updated = currentProfile.copy(
+                        primaryGoal = remotePrefs.primaryGoal,
+                        nativeCuisine = remotePrefs.nativeCuisine,
+                        stapleFoods = remotePrefs.stapleFoods,
+                        breakfastPreferences = remotePrefs.breakfastPreferences,
+                        typicalIngredients = remotePrefs.typicalIngredients,
+                        preferredRecipeSources = remotePrefs.preferredRecipeSources,
+                        customNotes = remotePrefs.customNotes,
+                        dailyCalorieTarget = remotePrefs.dailyCalories
+                    )
+                    db.profileDao().saveProfile(updated)
+                } else {
+                    apiService.syncPreferences(token, currentProfile)
+                }
+
+                val remotePlan = apiService.fetchCurrentPlan(token)
+                if (remotePlan != null) {
+                    db.withTransaction {
+                        val planDao = db.weeklyPlanDao()
+                        val previousPlan = planDao.getPlanForStartDate(remotePlan.weekStartDate)
+                        val localPlan = WeeklyPlan(
+                            id = previousPlan?.id ?: 0,
+                            weekStartDate = remotePlan.weekStartDate,
+                            summary = remotePlan.summary,
+                            isActive = true
+                        )
+                        val planId = planDao.insertPlan(localPlan)
+                        planDao.deactivateOtherPlans(planId)
+                        db.plannedMealDao().deleteMealsForPlan(planId)
+                        db.groceryDao().clearItemsForPlan(planId)
+                        db.plannedMealDao().insertMeals(remotePlan.meals.map { meal ->
+                            val mealType = try {
+                                MealType.valueOf(meal.mealType.uppercase())
+                            } catch (_: IllegalArgumentException) {
+                                MealType.LUNCH
+                            }
+                            PlannedMeal(
+                                weeklyPlanId = planId,
+                                dayOfWeek = meal.dayOfWeek,
+                                mealType = mealType,
+                                title = meal.title,
+                                description = meal.description,
+                                ingredients = meal.ingredients,
+                                instructions = meal.instructions,
+                                prepTimeMinutes = meal.prepTimeMinutes,
+                                cookTimeMinutes = meal.cookTimeMinutes,
+                                servings = meal.servings,
+                                estimatedCalories = meal.estimatedCalories,
+                                estimatedSugarGrams = meal.estimatedSugarGrams,
+                                estimatedProteinGrams = meal.estimatedProteinGrams,
+                                estimatedCarbsGrams = meal.estimatedCarbsGrams,
+                                estimatedFatGrams = meal.estimatedFatGrams,
+                                rationale = meal.rationale,
+                                sourceUrl = meal.sourceUrl,
+                                isCompleted = meal.isCompleted,
+                                adjustmentFeedback = meal.adjustmentFeedback
+                            )
+                        })
+                        db.groceryDao().insertItems(remotePlan.groceries.map { grocery ->
+                            GroceryItem(
+                                weeklyPlanId = planId,
+                                name = grocery.name,
+                                quantity = grocery.quantity,
+                                category = grocery.category,
+                                isPurchased = grocery.isPurchased
+                            )
+                        })
+                    }
+                    _authState.value = _authState.value.copy(
+                        isSyncing = false,
+                        lastSyncMessage = "Synced latest plan & preferences from database!"
+                    )
+                } else {
+                    val pushed = repo.syncWithBackend(token)
+                    _authState.value = _authState.value.copy(
+                        isSyncing = false,
+                        lastSyncMessage = if (pushed) {
+                            "Synced local plan & preferences to database!"
+                        } else {
+                            "Preferences synced; no shared plan is available yet."
+                        }
+                    )
+                }
+            } catch (e: Exception) {
+                _authState.value = _authState.value.copy(
+                    isSyncing = false,
+                    lastSyncMessage = "Sync failed: ${e.localizedMessage}"
                 )
             }
         }
@@ -129,54 +345,4 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun backupToGoogleDrive() {
-        val token = _authState.value.idToken
-        viewModelScope.launch {
-            _authState.value = _authState.value.copy(isSyncing = true, lastSyncMessage = "Backing up to Google Drive...")
-            try {
-                // If OAuth ID token or access token is present
-                val success = if (!token.isNullOrBlank()) {
-                    driveService.uploadToDrive(token)
-                } else {
-                    // Create backup payload locally to verify
-                    val payload = driveService.createBackupPayload()
-                    payload.isNotBlank()
-                }
-
-                _authState.value = _authState.value.copy(
-                    isSyncing = false,
-                    lastSyncMessage = if (success) "Backup saved successfully!" else "Drive upload failed. Verify Google Drive API permissions."
-                )
-            } catch (e: Exception) {
-                _authState.value = _authState.value.copy(
-                    isSyncing = false,
-                    lastSyncMessage = "Backup error: ${e.localizedMessage}"
-                )
-            }
-        }
-    }
-
-    fun restoreFromGoogleDrive() {
-        val token = _authState.value.idToken
-        viewModelScope.launch {
-            _authState.value = _authState.value.copy(isSyncing = true, lastSyncMessage = "Restoring from Google Drive...")
-            try {
-                val success = if (!token.isNullOrBlank()) {
-                    driveService.downloadFromDrive(token)
-                } else {
-                    false
-                }
-
-                _authState.value = _authState.value.copy(
-                    isSyncing = false,
-                    lastSyncMessage = if (success) "Restored data from Google Drive!" else "No remote backup found or missing Drive access."
-                )
-            } catch (e: Exception) {
-                _authState.value = _authState.value.copy(
-                    isSyncing = false,
-                    lastSyncMessage = "Restore error: ${e.localizedMessage}"
-                )
-            }
-        }
-    }
 }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,6 +29,7 @@ import com.fiber.mymeals.util.DateUtils
 @Composable
 fun WeeklyPlanScreen(
     viewModel: PlanViewModel,
+    onSyncFromAccount: () -> Unit,
     onNavigateToLogMeal: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -35,6 +37,7 @@ fun WeeklyPlanScreen(
     val plannedMeals by viewModel.plannedMeals.collectAsState()
     val selectedDayOffset by viewModel.selectedDayOffset.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
+    val loadingProgressMessage by viewModel.loadingProgressMessage.collectAsState()
     val customizingMealId by viewModel.customizingMealId.collectAsState()
     val errorMessage by viewModel.errorMessage.collectAsState()
 
@@ -62,13 +65,27 @@ fun WeeklyPlanScreen(
                 },
                 actions = {
                     IconButton(
+                        onClick = onSyncFromAccount,
+                        enabled = !isLoading,
+                        modifier = Modifier.padding(end = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CloudDownload,
+                            contentDescription = "Sync plan from Google account"
+                        )
+                    }
+                    FilledTonalButton(
                         onClick = { viewModel.checkAndLoadPlan(forceRegenerate = true) },
-                        enabled = !isLoading
+                        enabled = !isLoading,
+                        modifier = Modifier.padding(end = 8.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
-                            contentDescription = "Regenerate Week"
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
                         )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Regenerate Week")
                     }
                 }
             )
@@ -168,32 +185,62 @@ fun WeeklyPlanScreen(
                 }
             }
 
+            // Live progress banner when batch task is actively generating
             if (isLoading) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = loadingProgressMessage,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "Meals stream live as each day is generated",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            val mealsForDay = plannedMeals.filter { it.dayOfWeek == selectedDayOffset }
+                .sortedBy { it.mealType.ordinal }
+
+            if (mealsForDay.isEmpty()) {
                 Box(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator()
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            text = "Consulting AI Chef & Nutritionist...",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                }
-            } else {
-                val mealsForDay = plannedMeals.filter { it.dayOfWeek == selectedDayOffset }
-                    .sortedBy { it.mealType.ordinal }
-
-                if (mealsForDay.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (isLoading) {
+                            CircularProgressIndicator(modifier = Modifier.size(36.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Generating ${DateUtils.getDayLabel(selectedDayOffset)}'s recipes...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
                             Text(
                                 text = "No meals generated for ${DateUtils.getDayLabel(selectedDayOffset)}",
                                 style = MaterialTheme.typography.bodyLarge
@@ -204,8 +251,9 @@ fun WeeklyPlanScreen(
                             }
                         }
                     }
-                } else {
-                    LazyColumn(
+                }
+            } else {
+                LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 80.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -244,7 +292,6 @@ fun WeeklyPlanScreen(
                 }
             }
         }
-    }
 
     // Modal Sheet / Dialog for feedback and adjustments
     mealToAdjust?.let { meal ->
@@ -273,6 +320,10 @@ fun WeeklyPlanScreen(
             onDismiss = { selectedMealForRecipe = null },
             onAdjust = {
                 mealToAdjust = meal
+            },
+            onSaveSourceUrl = { url ->
+                viewModel.updateMealSourceLink(meal.id, url)
+                selectedMealForRecipe = meal.copy(sourceUrl = url)
             }
         )
     }
@@ -560,8 +611,12 @@ fun MealAdjustmentDialog(
 fun RecipeDetailDialog(
     meal: PlannedMeal,
     onDismiss: () -> Unit,
-    onAdjust: () -> Unit
+    onAdjust: () -> Unit,
+    onSaveSourceUrl: (String?) -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var isEditingSource by remember { mutableStateOf(false) }
+    var sourceUrlText by remember { mutableStateOf(meal.sourceUrl ?: "") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -590,6 +645,88 @@ fun RecipeDetailDialog(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+
+                // Recipe Source Link Section
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "🔗 Recipe Source",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { isEditingSource = !isEditingSource }) {
+                                    Text(if (isEditingSource) "Done" else if (meal.sourceUrl.isNullOrBlank()) "+ Link URL" else "Edit")
+                                }
+                            }
+
+                            if (isEditingSource) {
+                                OutlinedTextField(
+                                    value = sourceUrlText,
+                                    onValueChange = { sourceUrlText = it },
+                                    label = { Text("Recipe URL or Website") },
+                                    placeholder = { Text("https://...") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                    Button(onClick = {
+                                        onSaveSourceUrl(sourceUrlText.trim())
+                                        isEditingSource = false
+                                    }) {
+                                        Text("Save Link")
+                                    }
+                                }
+                            } else if (!meal.sourceUrl.isNullOrBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = meal.sourceUrl,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    FilledTonalButton(
+                                        onClick = {
+                                            try {
+                                                val uri = android.net.Uri.parse(
+                                                    if (meal.sourceUrl.startsWith("http://") || meal.sourceUrl.startsWith("https://"))
+                                                        meal.sourceUrl
+                                                    else
+                                                        "https://${meal.sourceUrl}"
+                                                )
+                                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
+                                                context.startActivity(intent)
+                                            } catch (_: Exception) {}
+                                        }
+                                    ) {
+                                        Text("Open")
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "No web recipe linked yet. Tap '+ Link URL' to attach a website or video link.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.outline
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Time & servings

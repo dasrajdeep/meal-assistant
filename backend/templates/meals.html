@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+
+{% block title %}Meal Log - MyMeals{% endblock %}
+
+{% block content %}
+<div class="max-w-4xl mx-auto">
+    <div class="mb-8">
+        <h1 class="text-3xl font-extrabold text-gray-900">Meal Log</h1>
+        <p class="mt-1 text-sm text-gray-500">Meals logged across your MyMeals devices.</p>
+    </div>
+    <form id="meal-form" class="mb-8 grid grid-cols-1 gap-3 border-b border-gray-200 pb-6 sm:grid-cols-2" onsubmit="createMeal(event)">
+        <input id="meal-title" required maxlength="255" placeholder="Meal name" class="rounded-lg border border-gray-300 px-3 py-2 text-sm">
+        <select id="meal-source" class="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">
+            <option value="COOKED">Cooked</option><option value="EATEN_OUT">Eaten out</option>
+        </select>
+        <input id="meal-restaurant" maxlength="255" placeholder="Restaurant (optional)" class="rounded-lg border border-gray-300 px-3 py-2 text-sm">
+        <input id="meal-calories" type="number" min="0" placeholder="Calories (optional)" class="rounded-lg border border-gray-300 px-3 py-2 text-sm">
+        <textarea id="meal-ingredients" rows="2" placeholder="Ingredients, separated by commas" class="rounded-lg border border-gray-300 px-3 py-2 text-sm sm:col-span-2"></textarea>
+        <div class="sm:col-span-2"><button class="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700">Log meal</button></div>
+    </form>
+    <p id="meal-status" class="hidden mb-4 text-sm" role="status" aria-live="polite"></p>
+    <div class="divide-y divide-gray-200">
+        {% for meal in meals %}
+        <article class="py-4">
+            <div class="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 class="font-semibold text-gray-900">{{ meal.title }}</h2>
+                <time class="text-xs text-gray-500">{{ meal.timestamp }}</time>
+            </div>
+            <p class="mt-1 text-sm text-gray-600">{{ meal.description }}{% if meal.restaurant_name %} · {{ meal.restaurant_name }}{% endif %}</p>
+            {% if meal.ingredients %}<p class="mt-1 text-xs text-gray-500">{{ meal.ingredients | join(", ") }}</p>{% endif %}
+        </article>
+        {% else %}
+        <p class="py-8 text-sm text-gray-500">No meals logged yet.</p>
+        {% endfor %}
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function createMeal(event) {
+    event.preventDefault();
+    const status = document.getElementById('meal-status');
+    const caloriesValue = document.getElementById('meal-calories').value;
+    try {
+        const response = await fetch('/api/meal-logs', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                title: document.getElementById('meal-title').value,
+                source: document.getElementById('meal-source').value,
+                restaurant_name: document.getElementById('meal-restaurant').value || null,
+                calories: caloriesValue ? Number(caloriesValue) : null,
+                ingredients: document.getElementById('meal-ingredients').value.split(',').map(value => value.trim()).filter(Boolean)
+            })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'Could not log meal.');
+        location.reload();
+    } catch (error) {
+        status.classList.remove('hidden'); status.classList.add('text-red-600'); status.textContent = error.message;
+    }
+}
+</script>
+{% endblock %}

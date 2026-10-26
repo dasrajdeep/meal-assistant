@@ -33,14 +33,26 @@ interface PlannedMealDao {
     @Query("SELECT * FROM planned_meals WHERE weeklyPlanId = :weeklyPlanId ORDER BY dayOfWeek ASC, id ASC")
     suspend fun getMealsForPlanSync(weeklyPlanId: Long): List<PlannedMeal>
 
+    @Query("DELETE FROM planned_meals WHERE weeklyPlanId = :weeklyPlanId AND dayOfWeek = :dayOffset")
+    suspend fun deleteMealsForDay(weeklyPlanId: Long, dayOffset: Int)
+
+    @Query("DELETE FROM planned_meals WHERE weeklyPlanId = :weeklyPlanId")
+    suspend fun deleteMealsForPlan(weeklyPlanId: Long)
+
     @Query("UPDATE planned_meals SET isCompleted = :isCompleted, adjustmentFeedback = :adjustment, completedTimestamp = :timestamp WHERE id = :mealId")
     suspend fun updateMealCompletion(mealId: Long, isCompleted: Boolean, adjustment: String?, timestamp: Long?)
+
+    @Query("UPDATE planned_meals SET sourceUrl = :sourceUrl WHERE id = :mealId")
+    suspend fun updateMealSourceUrl(mealId: Long, sourceUrl: String?)
 
     @Update
     suspend fun updateMeal(meal: PlannedMeal)
 
     @Query("SELECT * FROM planned_meals WHERE isCompleted = 1 ORDER BY completedTimestamp DESC LIMIT 20")
     suspend fun getRecentlyCompletedMeals(): List<PlannedMeal>
+
+    @Query("SELECT * FROM planned_meals WHERE adjustmentFeedback IS NOT NULL AND trim(adjustmentFeedback) != '' ORDER BY id DESC LIMIT 50")
+    suspend fun getAllMealsWithFeedback(): List<PlannedMeal>
 }
 
 @Dao
@@ -95,6 +107,9 @@ interface HealthDao {
 
     @Query("SELECT * FROM health_logs ORDER BY timestamp DESC LIMIT 20")
     suspend fun getRecentLogs(): List<HealthLog>
+
+    @Query("SELECT * FROM health_logs WHERE feedbackNotes IS NOT NULL AND trim(feedbackNotes) != '' ORDER BY timestamp DESC LIMIT 50")
+    suspend fun getAllFeedbackLogs(): List<HealthLog>
 
     @Query("SELECT * FROM health_logs ORDER BY timestamp DESC")
     suspend fun getAllLogsSync(): List<HealthLog>

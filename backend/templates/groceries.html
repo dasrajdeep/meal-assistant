@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+
+{% block title %}Weekly Grocery List - MyMeals{% endblock %}
+
+{% block content %}
+<div class="max-w-3xl mx-auto">
+    <div class="flex items-center justify-between mb-8">
+        <div>
+            <h1 class="text-3xl font-extrabold text-gray-900 tracking-tight">Weekly Grocery List</h1>
+            <p class="text-sm text-gray-500 mt-1">Consolidated ingredients for all 7 days of meals &bull; {{ groceries|length }} items</p>
+        </div>
+        <button onclick="window.print()" class="px-4 py-2 bg-white border border-gray-300 text-gray-700 hover:bg-gray-50 rounded-lg text-sm font-semibold transition shadow-sm">
+            🖨️ Print List
+        </button>
+    </div>
+
+    {% if not groceries %}
+    <div class="bg-white rounded-2xl border border-gray-200 p-12 text-center">
+        <span class="text-4xl block mb-3">🛒</span>
+        <h3 class="text-lg font-bold text-gray-900 mb-1">No Grocery Items</h3>
+        <p class="text-sm text-gray-500 mb-6">Generate a 7-day meal plan to populate your shopping list automatically.</p>
+        <a href="/dashboard" class="px-5 py-2.5 bg-emerald-600 text-white font-bold rounded-lg text-sm shadow-sm hover:bg-emerald-700 transition">
+            View Weekly Plan
+        </a>
+    </div>
+    {% else %}
+    <form id="add-grocery-form" class="mb-6 flex flex-col sm:flex-row gap-3" onsubmit="addGrocery(event)">
+        <input id="grocery-name" required maxlength="255" placeholder="Add an item" class="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none">
+        <input id="grocery-quantity" maxlength="100" placeholder="Quantity" class="w-full sm:w-36 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none">
+        <select id="grocery-category" class="w-full sm:w-48 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none">
+            <option>Produce</option><option>Meats &amp; Proteins</option><option>Dairy &amp; Substitutes</option><option selected>Pantry</option><option>Snacks/Other</option>
+        </select>
+        <button class="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700" type="submit">Add item</button>
+    </form>
+    <p id="grocery-status" class="hidden mb-4 text-sm" role="status" aria-live="polite"></p>
+    <div class="space-y-6">
+        {% set categories = groceries | map(attribute='category') | unique | list %}
+        {% for cat in categories %}
+        <div class="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+            <div class="bg-emerald-50 px-6 py-3 border-b border-emerald-100 flex items-center justify-between">
+                <h3 class="font-bold text-emerald-800 text-sm uppercase tracking-wider">{{ cat }}</h3>
+                <span class="text-xs text-emerald-600 font-semibold">
+                    {{ (groceries | selectattr('category', 'equalto', cat) | list)|length }} items
+                </span>
+            </div>
+            <ul class="divide-y divide-gray-100 px-6">
+                {% for item in groceries | selectattr('category', 'equalto', cat) %}
+                <li class="py-3 flex items-center justify-between">
+                    <label class="flex items-center space-x-3 cursor-pointer">
+                        <input type="checkbox" data-name="{{ item.name }}" data-category="{{ item.category }}" {% if item.is_purchased %}checked{% endif %} class="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" onchange="toggleGrocery(this)">
+                        <span class="item-name text-sm font-medium text-gray-800 {% if item.is_purchased %}line-through text-gray-400{% endif %}">{{ item.name }}</span>
+                    </label>
+                    <span class="text-xs text-gray-500 font-medium">{{ item.quantity }}</span>
+                </li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    async function toggleGrocery(checkbox) {
+        const textSpan = checkbox.parentElement.querySelector('.item-name');
+        checkbox.disabled = true;
+        try {
+            const response = await fetch('/api/plans/current/groceries', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: checkbox.dataset.name, category: checkbox.dataset.category, is_purchased: checkbox.checked })
+            });
+            if (!response.ok) throw new Error('Could not update grocery item.');
+            textSpan.classList.toggle('line-through', checkbox.checked);
+            textSpan.classList.toggle('text-gray-400', checkbox.checked);
+        } catch (error) {
+            checkbox.checked = !checkbox.checked;
+            alert(error.message);
+        } finally {
+            checkbox.disabled = false;
+        }
+    }
+
+    async function addGrocery(event) {
+        event.preventDefault();
+        const status = document.getElementById('grocery-status');
+        try {
+            const response = await fetch('/api/plans/current/groceries', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    name: document.getElementById('grocery-name').value,
+                    quantity: document.getElementById('grocery-quantity').value,
+                    category: document.getElementById('grocery-category').value
+                })
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.detail || 'Could not add grocery item.');
+            location.reload();
+        } catch (error) {
+            status.classList.remove('hidden');
+            status.classList.add('text-red-600');
+            status.textContent = error.message;
+        }
+    }
+</script>
+{% endblock %}

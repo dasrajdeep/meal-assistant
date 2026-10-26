@@ -23,11 +23,15 @@ class PlanViewModel(application: Application) : AndroidViewModel(application) {
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
+    private val _loadingProgressMessage = MutableStateFlow("Preparing weekly plan...")
+    val loadingProgressMessage: StateFlow<String> = _loadingProgressMessage.asStateFlow()
+
     private val _customizingMealId = MutableStateFlow<Long?>(null)
     val customizingMealId: StateFlow<Long?> = _customizingMealId.asStateFlow()
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+    private var googleIdToken: String? = null
 
     // Planned meals for currently active plan
     val plannedMeals: StateFlow<List<PlannedMeal>> = activePlan.flatMapLatest { plan ->
@@ -51,12 +55,26 @@ class PlanViewModel(application: Application) : AndroidViewModel(application) {
         _errorMessage.value = null
     }
 
+    fun updateGoogleIdToken(idToken: String?) {
+        val changed = googleIdToken != idToken
+        googleIdToken = idToken
+        if (changed && !idToken.isNullOrBlank()) {
+            checkAndLoadPlan()
+        }
+    }
+
     fun checkAndLoadPlan(forceRegenerate: Boolean = false) {
         viewModelScope.launch {
             _isLoading.value = true
             _errorMessage.value = null
+            _loadingProgressMessage.value = "Generating your shared meal plan..."
             try {
-                repository.checkOrGenerateCurrentWeekPlan(forceRegenerate)
+                val profile = db.profileDao().getProfileSync()
+                val token = googleIdToken ?: profile?.lastIdToken
+                if (token.isNullOrBlank()) {
+                    throw IllegalStateException("Sign in with Google to load or generate your shared meal plan.")
+                }
+                repository.generateCurrentWeekPlanFromBackend(token, forceRegenerate)
             } catch (e: Exception) {
                 _errorMessage.value = e.localizedMessage ?: "Failed to generate weekly plan"
             } finally {
@@ -67,7 +85,12 @@ class PlanViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleMealCompletion(meal: PlannedMeal, isCompleted: Boolean, adjustmentFeedback: String?) {
         viewModelScope.launch {
-            repository.completePlannedMeal(meal, isCompleted, adjustmentFeedback)
+            try {
+                val token = googleIdToken ?: db.profileDao().getProfileSync()?.lastIdToken
+                repository.completePlannedMeal(meal, isCompleted, adjustmentFeedback, token)
+            } catch (e: Exception) {
+                _errorMessage.value = e.localizedMessage ?: "Could not update meal completion."
+            }
         }
     }
 
@@ -76,7 +99,10 @@ class PlanViewModel(application: Application) : AndroidViewModel(application) {
             _customizingMealId.value = meal.id
             _errorMessage.value = null
             try {
-                val updated = repository.customizeMealWithFeedback(meal, userFeedback)
+                val profile = db.profileDao().getProfileSync()
+                val token = googleIdToken ?: profile?.lastIdToken
+                    ?: throw IllegalStateException("Sign in with Google to customize this meal.")
+                val updated = repository.customizeMealWithFeedback(meal, userFeedback, token)
                 onFinished(updated)
             } catch (e: Exception) {
                 _errorMessage.value = e.localizedMessage ?: "Failed to customize meal"
@@ -87,16 +113,33 @@ class PlanViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateMealSourceLink(mealId: Long, sourceUrl: String?) {
+        viewModelScope.launch {
+            repository.updateRecipeSourceUrl(mealId, sourceUrl)
+        }
+    }
+
     fun toggleGroceryItem(itemId: Long, isPurchased: Boolean) {
         viewModelScope.launch {
-            repository.toggleGroceryPurchased(itemId, isPurchased)
+            try {
+                val item = groceryItems.value.firstOrNull { it.id == itemId } ?: return@launch
+                val token = googleIdToken ?: db.profileDao().getProfileSync()?.lastIdToken
+                repository.toggleGroceryPurchased(item, isPurchased, token)
+            } catch (e: Exception) {
+                _errorMessage.value = e.localizedMessage ?: "Could not update grocery item."
+            }
         }
     }
 
     fun addCustomGrocery(name: String, category: String) {
         val plan = activePlan.value ?: return
         viewModelScope.launch {
-            repository.addCustomGroceryItem(plan.id, name, category)
+            try {
+                val token = googleIdToken ?: db.profileDao().getProfileSync()?.lastIdToken
+                repository.addCustomGroceryItem(plan.id, name, category, token)
+            } catch (e: Exception) {
+                _errorMessage.value = e.localizedMessage ?: "Could not add grocery item."
+            }
         }
     }
 }

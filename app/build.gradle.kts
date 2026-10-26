@@ -1,23 +1,8 @@
-import java.io.FileInputStream
-import java.util.Properties
-
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
-}
-
-// Read OpenAI Key from llm.json
-val llmJsonFile = rootProject.file("llm.json")
-var openAiApiKey = ""
-if (llmJsonFile.exists()) {
-    val content = llmJsonFile.readText()
-    val keyRegex = """"api_key"\s*:\s*"([^"]+)"""".toRegex()
-    val match = keyRegex.find(content)
-    if (match != null) {
-        openAiApiKey = match.groupValues[1]
-    }
 }
 
 // Google Web Client ID
@@ -32,14 +17,14 @@ android {
     defaultConfig {
         applicationId = "com.fiber.mymeals"
         minSdk = 24
-        targetSdk = 37
+        targetSdk = 34
         versionCode = 1
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        buildConfigField("String", "OPENAI_API_KEY", "\"$openAiApiKey\"")
         buildConfigField("String", "GOOGLE_CLIENT_ID", "\"$googleWebClientId\"")
+        buildConfigField("String", "BACKEND_BASE_URL", "\"http://10.0.2.2:8001\"")
     }
 
     buildTypes {

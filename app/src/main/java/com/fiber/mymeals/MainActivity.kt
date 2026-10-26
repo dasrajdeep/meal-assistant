@@ -47,28 +47,41 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             MyMealsTheme {
+                val authState by authViewModel.authState.collectAsState()
                 var currentDestination by remember { mutableStateOf(NavDestination.WEEKLY_PLAN) }
                 var mealToTrackHealth by remember { mutableStateOf<MealRecord?>(null) }
 
-                Scaffold(
-                    modifier = Modifier.fillMaxSize(),
-                    bottomBar = {
-                        NavigationBar {
-                            NavDestination.entries.forEach { destination ->
-                                NavigationBarItem(
-                                    selected = currentDestination == destination,
-                                    onClick = { currentDestination = destination },
-                                    icon = { Icon(destination.icon, contentDescription = destination.label) },
-                                    label = { Text(destination.label) }
-                                )
+                LaunchedEffect(authState.idToken, authState.isSignedIn) {
+                    planViewModel.updateGoogleIdToken(
+                        if (authState.isSignedIn) authState.idToken else null
+                    )
+                }
+
+                if (!authState.isSignedIn) {
+                    com.fiber.mymeals.ui.screens.SignInScreen(
+                        authViewModel = authViewModel
+                    )
+                } else {
+                    Scaffold(
+                        modifier = Modifier.fillMaxSize(),
+                        bottomBar = {
+                            NavigationBar {
+                                NavDestination.entries.forEach { destination ->
+                                    NavigationBarItem(
+                                        selected = currentDestination == destination,
+                                        onClick = { currentDestination = destination },
+                                        icon = { Icon(destination.icon, contentDescription = destination.label) },
+                                        label = { Text(destination.label) }
+                                    )
+                                }
                             }
                         }
-                    }
-                ) { innerPadding ->
+                    ) { innerPadding ->
                     when (currentDestination) {
                         NavDestination.WEEKLY_PLAN -> {
                             WeeklyPlanScreen(
                                 viewModel = planViewModel,
+                                onSyncFromAccount = { authViewModel.signInWithGoogle(this@MainActivity) },
                                 onNavigateToLogMeal = { currentDestination = NavDestination.LOG_MEAL },
                                 modifier = Modifier.padding(innerPadding)
                             )
@@ -109,4 +122,5 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
 }

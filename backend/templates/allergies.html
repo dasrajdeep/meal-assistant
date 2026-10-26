@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+
+{% block title %}Allergies & Intolerances - MyMeals{% endblock %}
+
+{% block content %}
+<div class="max-w-4xl mx-auto">
+    <div class="mb-8">
+        <h1 class="text-3xl font-extrabold text-gray-900">Allergies &amp; Intolerances</h1>
+        <p class="mt-1 text-sm text-gray-500">Manage confirmed restrictions and review possible food triggers.</p>
+    </div>
+    <form id="allergy-form" class="mb-6 flex flex-col gap-3 border-b border-gray-200 pb-6 sm:flex-row" onsubmit="addAllergy(event)">
+        <input id="allergy-name" required maxlength="255" placeholder="Food or ingredient" class="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm">
+        <input id="allergy-notes" placeholder="Notes (optional)" class="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm">
+        <button class="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700">Add confirmed</button>
+    </form>
+    <p id="allergy-status" class="hidden mb-4 text-sm" role="status" aria-live="polite"></p>
+    <div class="divide-y divide-gray-200">
+        {% for allergy in allergies %}
+        <article class="flex items-center justify-between gap-4 py-4">
+            <div>
+                <h2 class="font-semibold text-gray-900">{{ allergy.allergen }}</h2>
+                <p class="text-xs text-gray-500">{{ allergy.severity }}{% if not allergy.is_active %} · Inactive{% endif %}{% if allergy.detected_reason %} · {{ allergy.detected_reason }}{% endif %}</p>
+            </div>
+            {% if allergy.is_active %}<button type="button" onclick="deactivateAllergy({{ allergy.id }})" class="text-sm font-medium text-gray-600 hover:text-red-700">Deactivate</button>{% endif %}
+        </article>
+        {% else %}
+        <p class="py-8 text-sm text-gray-500">No allergies or intolerances recorded.</p>
+        {% endfor %}
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function addAllergy(event) {
+    event.preventDefault();
+    const status = document.getElementById('allergy-status');
+    try {
+        const response = await fetch('/api/allergies', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({allergen: document.getElementById('allergy-name').value, severity: 'CONFIRMED', detected_reason: document.getElementById('allergy-notes').value})
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'Could not add allergy.');
+        location.reload();
+    } catch (error) {
+        status.classList.remove('hidden'); status.classList.add('text-red-600'); status.textContent = error.message;
+    }
+}
+async function deactivateAllergy(id) {
+    const response = await fetch(`/api/allergies/${id}`, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({is_active: false})});
+    if (!response.ok) { alert('Could not update allergy.'); return; }
+    location.reload();
+}
+</script>
+{% endblock %}
