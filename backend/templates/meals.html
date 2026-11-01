@@ -13,6 +13,9 @@
         <select id="meal-source" class="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">
             <option value="COOKED">Cooked</option><option value="EATEN_OUT">Eaten out</option>
         </select>
+        <select id="meal-type" class="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">
+            <option value="">Meal (optional)</option><option value="BREAKFAST">Breakfast</option><option value="LUNCH">Lunch</option><option value="DINNER">Dinner</option><option value="SNACK">Snack</option>
+        </select>
         <input id="meal-restaurant" maxlength="255" placeholder="Restaurant (optional)" class="rounded-lg border border-gray-300 px-3 py-2 text-sm">
         <input id="meal-calories" type="number" min="0" placeholder="Calories (optional)" class="rounded-lg border border-gray-300 px-3 py-2 text-sm">
         <textarea id="meal-ingredients" rows="2" placeholder="Ingredients, separated by commas" class="rounded-lg border border-gray-300 px-3 py-2 text-sm sm:col-span-2"></textarea>
@@ -24,7 +27,7 @@
         <article class="py-4">
             <div class="flex flex-wrap items-baseline justify-between gap-2">
                 <h2 class="font-semibold text-gray-900">{{ meal.title }}</h2>
-                <time class="text-xs text-gray-500">{{ meal.timestamp }}</time>
+                <p class="text-xs text-gray-500"><time class="meal-time" data-ts="{{ meal.timestamp }}"></time>{% if meal.meal_type %} &middot; {{ meal.meal_type | title }}{% endif %}</p>
             </div>
             <p class="mt-1 text-sm text-gray-600">{{ meal.description }}{% if meal.restaurant_name %} · {{ meal.restaurant_name }}{% endif %}</p>
             {% if meal.ingredients %}<p class="mt-1 text-xs text-gray-500">{{ meal.ingredients | join(", ") }}</p>{% endif %}
@@ -38,6 +41,14 @@
 
 {% block scripts %}
 <script>
+document.addEventListener('DOMContentLoaded', () => {
+    document.querySelectorAll('.meal-time').forEach(el => {
+        const date = new Date(Number(el.dataset.ts));
+        if (isNaN(date)) return;
+        el.dateTime = date.toISOString();
+        el.textContent = date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+    });
+});
 async function createMeal(event) {
     event.preventDefault();
     const status = document.getElementById('meal-status');
@@ -48,6 +59,7 @@ async function createMeal(event) {
             body: JSON.stringify({
                 title: document.getElementById('meal-title').value,
                 source: document.getElementById('meal-source').value,
+                meal_type: document.getElementById('meal-type').value || null,
                 restaurant_name: document.getElementById('meal-restaurant').value || null,
                 calories: caloriesValue ? Number(caloriesValue) : null,
                 ingredients: document.getElementById('meal-ingredients').value.split(',').map(value => value.trim()).filter(Boolean)

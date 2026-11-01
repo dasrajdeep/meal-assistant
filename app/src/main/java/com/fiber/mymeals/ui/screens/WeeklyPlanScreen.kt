@@ -29,7 +29,6 @@ import com.fiber.mymeals.util.DateUtils
 @Composable
 fun WeeklyPlanScreen(
     viewModel: PlanViewModel,
-    onSyncFromAccount: () -> Unit,
     onNavigateToLogMeal: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -40,8 +39,11 @@ fun WeeklyPlanScreen(
     val loadingProgressMessage by viewModel.loadingProgressMessage.collectAsState()
     val customizingMealId by viewModel.customizingMealId.collectAsState()
     val errorMessage by viewModel.errorMessage.collectAsState()
+    val eatingOutResults by viewModel.eatingOutResults.collectAsState()
+    val searchingEatingOut by viewModel.searchingEatingOut.collectAsState()
 
     var mealToAdjust by remember { mutableStateOf<PlannedMeal?>(null) }
+    val todayPlanOffset = activePlan?.let { DateUtils.getPlanDayOffsetForToday(it.weekStartDate) } ?: 0
     var selectedMealForRecipe by remember { mutableStateOf<PlannedMeal?>(null) }
 
     Scaffold(
@@ -64,16 +66,6 @@ fun WeeklyPlanScreen(
                     }
                 },
                 actions = {
-                    IconButton(
-                        onClick = onSyncFromAccount,
-                        enabled = !isLoading,
-                        modifier = Modifier.padding(end = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CloudDownload,
-                            contentDescription = "Sync plan from Google account"
-                        )
-                    }
                     FilledTonalButton(
                         onClick = { viewModel.checkAndLoadPlan(forceRegenerate = true) },
                         enabled = !isLoading,
@@ -265,6 +257,13 @@ fun WeeklyPlanScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(top = 4.dp)
                             )
+                            if (selectedDayOffset < todayPlanOffset) {
+                                Text(
+                                    text = "Past day: meals are read-only",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
 
                         items(mealsForDay, key = { it.id }) { meal ->
@@ -272,6 +271,7 @@ fun WeeklyPlanScreen(
                             MealCard(
                                 meal = meal,
                                 isUpdating = isBeingCustomized,
+                                isPast = selectedDayOffset < todayPlanOffset,
                                 onClick = {
                                     if (!isBeingCustomized) selectedMealForRecipe = meal
                                 },
@@ -318,12 +318,12 @@ fun WeeklyPlanScreen(
         RecipeDetailDialog(
             meal = meal,
             onDismiss = { selectedMealForRecipe = null },
+            readOnly = meal.dayOfWeek < todayPlanOffset,
+            eatingOutResults = eatingOutResults[viewModel.eatingOutKey(meal)].orEmpty(),
+            isSearchingEatingOut = viewModel.eatingOutKey(meal) in searchingEatingOut,
+            onFindEatingOut = { viewModel.findEatingOutAlternatives(meal) },
             onAdjust = {
                 mealToAdjust = meal
-            },
-            onSaveSourceUrl = { url ->
-                viewModel.updateMealSourceLink(meal.id, url)
-                selectedMealForRecipe = meal.copy(sourceUrl = url)
             }
         )
     }
@@ -333,6 +333,7 @@ fun WeeklyPlanScreen(
 fun MealCard(
     meal: PlannedMeal,
     isUpdating: Boolean = false,
+    isPast: Boolean = false,
     onClick: () -> Unit,
     onCheckChanged: (Boolean) -> Unit,
     onAdjustClick: () -> Unit
@@ -340,12 +341,13 @@ fun MealCard(
     Card(
         onClick = onClick,
         colors = CardDefaults.cardColors(
-            containerColor = if (meal.isCompleted)
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-            else
-                MaterialTheme.colorScheme.surface
+            containerColor = when {
+                meal.isCompleted -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                isPast -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                else -> MaterialTheme.colorScheme.surface
+            }
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (meal.isCompleted) 1.dp else 2.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (meal.isCompleted || isPast) 0.dp else 2.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -373,26 +375,44 @@ fun MealCard(
                 Checkbox(
                     checked = meal.isCompleted,
                     onCheckedChange = onCheckChanged,
-                    enabled = !isUpdating
+                    enabled = !isUpdating && !isPast
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = meal.mealType.name,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = meal.mealType.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isPast) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (isPast) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            ) {
+                                Text(
+                                    text = "PAST",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.outline,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = meal.title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
+                        color = if (isPast) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f) else MaterialTheme.colorScheme.onSurface,
                         textDecoration = if (meal.isCompleted) TextDecoration.LineThrough else TextDecoration.None
                     )
                 }
                 IconButton(
                     onClick = onAdjustClick,
-                    enabled = !isUpdating
+                    enabled = !isUpdating && !isPast
                 ) {
                     Icon(
                         imageVector = Icons.Default.AddComment,
@@ -418,12 +438,20 @@ fun MealCard(
                 )
             }
 
-            // Macros & Nutrition chips
+            // Macros & Nutrition chips with fluid layout
             Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+            OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
+                meal.prepTimeMinutes?.let {
+                    NutritionBadge(label = "Prep: ${it}m")
+                }
+                meal.cookTimeMinutes?.let {
+                    NutritionBadge(label = "Cook: ${it}m")
+                }
                 meal.estimatedCalories?.let {
                     NutritionBadge(label = "$it kcal")
                 }
@@ -536,18 +564,20 @@ fun MealAdjustmentDialog(
                 }
 
                 item {
-                    // Quick choice chips
+                    // Quick choice chips in fluid wrapping layout
                     Text(
                         text = "Quick preference tags:",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(modifier = Modifier.height(4.dp))
-                    LazyRow(
+                    OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(quickOptions) { option ->
+                        quickOptions.forEach { option ->
                             SuggestionChip(
                                 onClick = {
                                     feedbackText = if (feedbackText.isBlank()) option else "$feedbackText; $option"
@@ -611,22 +641,44 @@ fun MealAdjustmentDialog(
 fun RecipeDetailDialog(
     meal: PlannedMeal,
     onDismiss: () -> Unit,
-    onAdjust: () -> Unit,
-    onSaveSourceUrl: (String?) -> Unit
+    readOnly: Boolean = false,
+    eatingOutResults: List<com.fiber.mymeals.data.remote.BackendEatingOutVenueDto> = emptyList(),
+    isSearchingEatingOut: Boolean = false,
+    onFindEatingOut: () -> Unit = {},
+    onAdjust: () -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    var isEditingSource by remember { mutableStateOf(false) }
-    var sourceUrlText by remember { mutableStateOf(meal.sourceUrl ?: "") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Column {
-                Text(
-                    text = meal.mealType.name,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = meal.mealType.name,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (readOnly) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        ) {
+                            Text(
+                                text = "PAST DAY",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.outline,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = meal.title,
                     style = MaterialTheme.typography.titleLarge,
@@ -647,107 +699,75 @@ fun RecipeDetailDialog(
                     )
                 }
 
-                // Recipe Source Link Section
                 item {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.fillMaxWidth()
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "🔗 Recipe Source",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(onClick = { isEditingSource = !isEditingSource }) {
-                                    Text(if (isEditingSource) "Done" else if (meal.sourceUrl.isNullOrBlank()) "+ Link URL" else "Edit")
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("Eat out instead", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Nearby venues and order ideas based on your saved city or ZIP.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedButton(onClick = onFindEatingOut, enabled = !isSearchingEatingOut) {
+                                if (isSearchingEatingOut) {
+                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Searching...")
+                                } else {
+                                    Text(if (eatingOutResults.isEmpty()) "Find nearby options" else "Search again")
                                 }
                             }
-
-                            if (isEditingSource) {
-                                OutlinedTextField(
-                                    value = sourceUrlText,
-                                    onValueChange = { sourceUrlText = it },
-                                    label = { Text("Recipe URL or Website") },
-                                    placeholder = { Text("https://...") },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    singleLine = true
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                                    Button(onClick = {
-                                        onSaveSourceUrl(sourceUrlText.trim())
-                                        isEditingSource = false
-                                    }) {
-                                        Text("Save Link")
+                            if (isSearchingEatingOut) {
+                                Text("Searching nearby restaurants...", style = MaterialTheme.typography.bodySmall)
+                            } else if (eatingOutResults.isEmpty()) {
+                                Text("Results will appear here. Set an eating-out search area in Profile & Health Goals.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            eatingOutResults.forEach { venue ->
+                                HorizontalDivider()
+                                Text(venue.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                val venueDetails = listOfNotNull(venue.venueType, venue.priceLevel, venue.address)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" · ")
+                                if (venueDetails.isNotBlank()) {
+                                    Text(venueDetails, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Text("Order idea (unverified): ${venue.orderIdea}", style = MaterialTheme.typography.bodySmall)
+                                if (venue.rationale.isNotBlank()) {
+                                    Text(venue.rationale, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Text(venue.orderIdeaNotice, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (venue.googleMapsUrl.isNotBlank()) {
+                                        TextButton(onClick = { openExternalUrl(context, venue.googleMapsUrl) }) { Text("Google Maps") }
+                                    }
+                                    if (venue.websiteUrl.isNotBlank()) {
+                                        TextButton(onClick = { openExternalUrl(context, venue.websiteUrl) }) { Text("Website") }
                                     }
                                 }
-                            } else if (!meal.sourceUrl.isNullOrBlank()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = meal.sourceUrl,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    FilledTonalButton(
-                                        onClick = {
-                                            try {
-                                                val uri = android.net.Uri.parse(
-                                                    if (meal.sourceUrl.startsWith("http://") || meal.sourceUrl.startsWith("https://"))
-                                                        meal.sourceUrl
-                                                    else
-                                                        "https://${meal.sourceUrl}"
-                                                )
-                                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
-                                                context.startActivity(intent)
-                                            } catch (_: Exception) {}
-                                        }
-                                    ) {
-                                        Text("Open")
-                                    }
-                                }
-                            } else {
-                                Text(
-                                    text = "No web recipe linked yet. Tap '+ Link URL' to attach a website or video link.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.outline
-                                )
                             }
                         }
                     }
                 }
 
-                // Time & servings
+                // Time, servings & nutrition tags in fluid layout
                 item {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         meal.prepTimeMinutes?.let { NutritionBadge("Prep: ${it}m") }
                         meal.cookTimeMinutes?.let { NutritionBadge("Cook: ${it}m") }
                         meal.servings?.let { NutritionBadge("Servings: $it") }
                         meal.estimatedCalories?.let { NutritionBadge("$it kcal") }
-                    }
-                }
-
-                // Macros
-                item {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
                         meal.estimatedProteinGrams?.let { NutritionBadge("Protein: ${it}g") }
                         meal.estimatedCarbsGrams?.let { NutritionBadge("Carbs: ${it}g") }
                         meal.estimatedFatGrams?.let { NutritionBadge("Fat: ${it}g") }
@@ -870,6 +890,7 @@ fun RecipeDetailDialog(
                         }
                         Button(
                             onClick = onAdjust,
+                            enabled = !readOnly,
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("Customize")
@@ -881,4 +902,12 @@ fun RecipeDetailDialog(
         confirmButton = {},
         dismissButton = {}
     )
+}
+
+private fun openExternalUrl(context: android.content.Context, url: String) {
+    try {
+        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+    } catch (_: Exception) {
+        // Ignore missing browser handlers; the venue details remain visible.
+    }
 }

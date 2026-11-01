@@ -3,6 +3,7 @@ package com.fiber.mymeals.data.repository
 import com.fiber.mymeals.data.local.MealDatabase
 import com.fiber.mymeals.data.model.*
 import com.fiber.mymeals.data.remote.BackendApiService
+import com.fiber.mymeals.util.DateUtils
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 
@@ -26,8 +27,22 @@ class MealRepository(
         idToken: String,
         forceRegenerate: Boolean
     ): WeeklyPlan {
-        val remotePlan = BackendApiService().generateCurrentPlan(idToken, forceRegenerate)
-            ?: throw IllegalStateException("Could not generate or load the shared meal plan. Check your connection and sign in again.")
+        // If not forcing regeneration, check local Room database first
+        val currentSaturday = DateUtils.getStartOfCurrentWeekSaturday()
+        val localExisting = database.weeklyPlanDao().getPlanForStartDate(currentSaturday)
+        if (localExisting != null && !forceRegenerate) {
+            val localMeals = database.plannedMealDao().getMealsForPlanSync(localExisting.id)
+            if (localMeals.isNotEmpty()) {
+                return localExisting
+            }
+        }
+
+        // The backend returns this week's plan if it exists, otherwise generates a new one.
+        val remotePlan = BackendApiService().generateCurrentPlan(idToken, forceRegenerate, currentSaturday)
+            ?: run {
+            if (localExisting != null) return localExisting
+            throw IllegalStateException("Could not generate or load the shared meal plan. Check your connection and sign in again.")
+        }
 
         var cachedPlan: WeeklyPlan? = null
         database.withTransaction {
@@ -66,7 +81,6 @@ class MealRepository(
                     estimatedCarbsGrams = meal.estimatedCarbsGrams,
                     estimatedFatGrams = meal.estimatedFatGrams,
                     rationale = meal.rationale,
-                    sourceUrl = meal.sourceUrl,
                     isCompleted = meal.isCompleted,
                     adjustmentFeedback = meal.adjustmentFeedback
                 )
@@ -86,11 +100,98 @@ class MealRepository(
     }
 
     suspend fun syncWithBackend(idToken: String): Boolean {
-        val plan = database.weeklyPlanDao().getAllPlans().firstOrNull { it.isActive } ?: return false
-        val meals = database.plannedMealDao().getMealsForPlanSync(plan.id)
-        val groceries = database.groceryDao().getItemsForPlanSync(plan.id)
         return try {
-            backendApi.syncWeeklyPlan(idToken, plan, meals, groceries)
+            // 1. Sync User Preferences using timestamp consistency
+            val localProfile = database.profileDao().getProfileSync()
+            val remotePrefs = backendApi.fetchPreferences(idToken)
+            if (remotePrefs != null && localProfile != null) {
+                val remoteTs = remotePrefs.updatedAt ?: 0L
+                val localTs = localProfile.updatedAt
+                if (remoteTs >= localTs) {
+                    val synced = localProfile.copy(
+                        primaryGoal = remotePrefs.primaryGoal,
+                        nativeCuisine = remotePrefs.nativeCuisine,
+                        stapleFoods = remotePrefs.stapleFoods,
+                        breakfastPreferences = remotePrefs.breakfastPreferences,
+                        typicalIngredients = remotePrefs.typicalIngredients,
+                        preferredRecipeSources = remotePrefs.preferredRecipeSources,
+                        customNotes = remotePrefs.customNotes,
+                        dailyCalorieTarget = remotePrefs.dailyCalories,
+                        venueSearchArea = remotePrefs.venueSearchArea,
+                        updatedAt = remoteTs
+                    )
+                    database.profileDao().saveProfile(synced)
+                } else {
+                    backendApi.syncPreferences(idToken, localProfile)
+                }
+            }
+
+            // 2. Sync active weekly plan if present
+            val plan = database.weeklyPlanDao().getAllPlans().firstOrNull { it.isActive }
+            if (plan != null) {
+                val meals = database.plannedMealDao().getMealsForPlanSync(plan.id)
+                val groceries = database.groceryDao().getItemsForPlanSync(plan.id)
+                backendApi.syncWeeklyPlan(idToken, plan, meals, groceries)
+            }
+
+            // 3. Sync Meal Logs from backend (including meals logged in Web UI)
+            val remoteMeals = backendApi.fetchMealLogs(idToken)
+            if (remoteMeals != null) {
+                val existingLocal = database.mealRecordDao().getAllMealsSync()
+                val existingSignatures = existingLocal.map { "${it.title}|${it.timestamp}" }.toSet()
+
+                for (rm in remoteMeals) {
+                    val sig = "${rm.title}|${rm.timestamp}"
+                    if (sig !in existingSignatures) {
+                        val mealSource = try {
+                            MealSource.valueOf(rm.source.uppercase())
+                        } catch (_: Exception) {
+                            MealSource.COOKED
+                        }
+                        database.mealRecordDao().insertMeal(
+                            MealRecord(
+                                title = rm.title,
+                                description = rm.description,
+                                source = mealSource,
+                                restaurantName = rm.restaurantName,
+                                timestamp = if (rm.timestamp > 0) rm.timestamp else System.currentTimeMillis(),
+                                ingredients = rm.ingredients,
+                                adjustments = rm.adjustments,
+                                calories = rm.calories,
+                                sugarGrams = rm.sugarGrams
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 3. Sync Health Logs from backend
+            val remoteHealth = backendApi.fetchHealthLogs(idToken)
+            if (remoteHealth != null) {
+                val existingHealth = database.healthDao().getAllLogsSync()
+                val existingHealthSignatures = existingHealth.map { "${it.mealTitle}|${it.timestamp}" }.toSet()
+
+                for (rh in remoteHealth) {
+                    val sig = "${rh.mealTitle}|${rh.timestamp}"
+                    if (sig !in existingHealthSignatures) {
+                        database.healthDao().insertLog(
+                            HealthLog(
+                                mealTitle = rh.mealTitle,
+                                timestamp = if (rh.timestamp > 0) rh.timestamp else System.currentTimeMillis(),
+                                energyLevel = rh.energyLevel,
+                                digestionStatus = rh.digestionStatus,
+                                bloodSugarStatus = rh.bloodSugarStatus,
+                                bloodSugarValue = rh.bloodSugarValue,
+                                weight = rh.weight,
+                                symptoms = rh.symptoms,
+                                feedbackNotes = rh.feedbackNotes
+                            )
+                        )
+                    }
+                }
+            }
+
+            true
         } catch (_: Exception) {
             false
         }
@@ -133,10 +234,6 @@ class MealRepository(
                 )
             )
         }
-    }
-
-    suspend fun updateRecipeSourceUrl(mealId: Long, sourceUrl: String?) {
-        database.plannedMealDao().updateMealSourceUrl(mealId, sourceUrl?.trim()?.ifBlank { null })
     }
 
     suspend fun customizeMealWithFeedback(

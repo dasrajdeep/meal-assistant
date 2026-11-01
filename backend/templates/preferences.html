@@ -34,6 +34,12 @@
             <input type="text" name="native_cuisine" id="native_cuisine" value="{{ pref.native_cuisine }}" placeholder="e.g. South Indian, Mediterranean, Mexican, East Asian" class="w-full px-4 py-2.5 rounded-lg border border-gray-300 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500">
         </div>
 
+        <div>
+            <label class="block text-sm font-bold text-gray-700 mb-1">Eating-out search area</label>
+            <p class="text-xs text-gray-500 mb-2">City or ZIP used to search nearby restaurants. Device location is not accessed.</p>
+            <input type="text" name="venue_search_area" id="venue_search_area" maxlength="255" value="{{ pref.venue_search_area or '' }}" placeholder="e.g. Seattle, WA or 98101" class="w-full px-4 py-2.5 rounded-lg border border-gray-300 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500">
+        </div>
+
         <!-- Staple Foods -->
         <div>
             <label class="block text-sm font-bold text-gray-700 mb-1">Favorite Staple Foods</label>
@@ -41,25 +47,11 @@
             <input type="text" name="staple_foods" id="staple_foods" value="{{ pref.staple_foods }}" placeholder="e.g. Rice, Lentils, Sourdough, Oats, Quinoa, Tofu" class="w-full px-4 py-2.5 rounded-lg border border-gray-300 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500">
         </div>
 
-        <!-- Breakfast Preferences -->
-        <div>
-            <label class="block text-sm font-bold text-gray-700 mb-1">Breakfast Preferences</label>
-            <p class="text-xs text-gray-500 mb-2">What kind of breakfast starts your day best?</p>
-            <input type="text" name="breakfast_preferences" id="breakfast_preferences" value="{{ pref.breakfast_preferences }}" placeholder="e.g. Savory warm breakfasts, Smoothies, Eggs & Greens, Light coffee" class="w-full px-4 py-2.5 rounded-lg border border-gray-300 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500">
-        </div>
-
         <!-- Typical Ingredients -->
         <div>
             <label class="block text-sm font-bold text-gray-700 mb-1">Typical Cooking Ingredients & Seasonings</label>
             <p class="text-xs text-gray-500 mb-2">Pantry essentials you frequently cook with.</p>
             <input type="text" name="typical_ingredients" id="typical_ingredients" value="{{ pref.typical_ingredients }}" placeholder="e.g. Olive oil, Garlic, Ginger, Mustard seeds, Ghee, Avocado, Black beans" class="w-full px-4 py-2.5 rounded-lg border border-gray-300 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500">
-        </div>
-
-        <!-- Preferred Recipe Sources -->
-        <div>
-            <label class="block text-sm font-bold text-gray-700 mb-1">Preferred Recipe Sources / Websites</label>
-            <p class="text-xs text-gray-500 mb-2">OpenAI will draw culinary techniques and recipe inspiration from these sites.</p>
-            <input type="text" name="preferred_recipe_sources" id="preferred_recipe_sources" value="{{ pref.preferred_recipe_sources }}" placeholder="e.g. allrecipes.com, seriousEats.com, nytcooking.com, minimalistbaker.com" class="w-full px-4 py-2.5 rounded-lg border border-gray-300 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500">
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -91,12 +83,12 @@
         const payload = {
             primary_goal: document.getElementById('primary_goal').value,
             native_cuisine: document.getElementById('native_cuisine').value,
+            venue_search_area: document.getElementById('venue_search_area').value.trim(),
             staple_foods: document.getElementById('staple_foods').value,
-            breakfast_preferences: document.getElementById('breakfast_preferences').value,
             typical_ingredients: document.getElementById('typical_ingredients').value,
-            preferred_recipe_sources: document.getElementById('preferred_recipe_sources').value,
             daily_calories: parseInt(document.getElementById('daily_calories').value) || 2200,
-            custom_notes: document.getElementById('custom_notes').value
+            custom_notes: document.getElementById('custom_notes').value,
+            updated_at: Date.now()
         };
 
         fetch('/api/user/preferences', {

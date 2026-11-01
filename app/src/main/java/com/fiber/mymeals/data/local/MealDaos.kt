@@ -42,9 +42,6 @@ interface PlannedMealDao {
     @Query("UPDATE planned_meals SET isCompleted = :isCompleted, adjustmentFeedback = :adjustment, completedTimestamp = :timestamp WHERE id = :mealId")
     suspend fun updateMealCompletion(mealId: Long, isCompleted: Boolean, adjustment: String?, timestamp: Long?)
 
-    @Query("UPDATE planned_meals SET sourceUrl = :sourceUrl WHERE id = :mealId")
-    suspend fun updateMealSourceUrl(mealId: Long, sourceUrl: String?)
-
     @Update
     suspend fun updateMeal(meal: PlannedMeal)
 

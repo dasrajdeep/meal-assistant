@@ -29,6 +29,8 @@ services:
       - DB_HOST=db
       - DB_PORT=5432
       - GOOGLE_CLIENT_ID=YOUR_GOOGLE_WEB_CLIENT_ID.apps.googleusercontent.com
+      - GOOGLE_PLACES_SECRET_VERSION=projects/YOUR_GCP_PROJECT_ID/secrets/google-places-api-key/versions/latest
+      - GOOGLE_PLACES_API_KEY=${GOOGLE_PLACES_API_KEY:-}
       - LLM_CONFIG_PATH=/run/secrets/llm.json
     depends_on:
       - db

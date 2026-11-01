@@ -62,9 +62,11 @@
             <div class="bg-white rounded-2xl border border-gray-200 shadow-sm p-6 flex flex-col justify-between hover:shadow-md transition {% if meal.is_completed %}opacity-60 bg-gray-50{% endif %}">
                 <div>
                     <div class="flex items-center justify-between mb-2">
-                        <span class="text-xs font-bold uppercase tracking-wider text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-md">
-                            {{ meal.meal_type }}
-                        </span>
+                        <div class="flex items-center space-x-2">
+                            <span class="text-xs font-bold uppercase tracking-wider text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-md">
+                                {{ meal.meal_type }}
+                            </span>
+                        </div>
                         <label class="flex items-center space-x-1.5 text-xs text-gray-500 cursor-pointer">
                             <input type="checkbox" onchange="toggleMealComplete({{ meal.id }}, this.checked)" {% if meal.is_completed %}checked{% endif %} class="rounded text-emerald-600 focus:ring-emerald-500">
                             <span>Eaten</span>
@@ -128,19 +130,12 @@
                             <button class="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700">Update recipe</button>
                         </form>
                     </details>
-                    <form class="flex gap-2" onsubmit="updateRecipeSource(event, {{ offset }}, '{{ meal.meal_type }}')">
-                        <input type="url" value="{{ meal.source_url or '' }}" placeholder="Recipe source URL" class="recipe-source min-w-0 flex-1 rounded-lg border border-gray-300 px-2 py-1.5 text-xs">
-                        <button class="rounded-lg border border-gray-300 px-2 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50">Save link</button>
-                    </form>
+                    <div class="mt-3 border-t border-gray-100 pt-3">
+                        <button type="button" class="eating-out-trigger rounded-lg border border-gray-300 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50" onclick="loadEatingOut(this, {{ offset }}, '{{ meal.meal_type }}')">Find an eating-out alternative</button>
+                        <p class="mt-1 text-[11px] text-gray-500">Order ideas are suggestions; restaurant menus and item availability are not verified.</p>
+                        <div class="eating-out-results mt-2 space-y-3" aria-live="polite"></div>
+                    </div>
                 </div>
-
-                {% if meal.source_url %}
-                <div class="pt-3 border-t border-gray-100 flex justify-end">
-                    <a href="{{ meal.source_url }}" target="_blank" class="text-xs text-emerald-600 font-semibold hover:underline flex items-center">
-                        🔗 Open Recipe Link &rarr;
-                    </a>
-                </div>
-                {% endif %}
             </div>
             {% endfor %}
         </div>
@@ -153,22 +148,80 @@
 
 {% block scripts %}
 <script>
-    async function generateWeeklyPlan() {
+    const PLAN_WEEK_START = {{ plan.week_start_date if plan else 'null' }};
+
+    // Week start is stored as a timestamp; rounding to the nearest UTC day tolerates client/server timezone offsets.
+    function todayPlanOffset() {
+        if (PLAN_WEEK_START === null) return 0;
+        const now = new Date();
+        const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000;
+        return Math.round(today - Math.round(PLAN_WEEK_START / 86400000));
+    }
+
+    function lockPastDays() {
+        const todayOffset = todayPlanOffset();
+        document.querySelectorAll('.day-content').forEach(container => {
+            const offset = Number(container.id.replace('day-container-', ''));
+            if (offset >= todayOffset) return;
+            container.querySelectorAll('input, textarea, button, select').forEach(el => { el.disabled = true; });
+            container.querySelectorAll('details').forEach(el => {
+                el.removeAttribute('open');
+                el.classList.add('pointer-events-none', 'opacity-50');
+            });
+            container.classList.add('opacity-75');
+            const note = document.createElement('p');
+            note.className = 'text-xs text-gray-500';
+            note.textContent = 'Past day: meals are read-only.';
+            container.prepend(note);
+        });
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        if (PLAN_WEEK_START !== null && todayPlanOffset() >= 7 && autoRegenerateForNewWeek()) return;
+        lockPastDays();
+        const todayTab = Math.min(Math.max(todayPlanOffset(), 0), 6);
+        if (document.getElementById('day-container-' + todayTab)) showDay(todayTab);
+    });
+
+    // Local Saturday 00:00 of the current week, matching how the Android app defines a week.
+    function localWeekStartMillis() {
+        const now = new Date();
+        const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        start.setDate(start.getDate() - ((start.getDay() + 1) % 7));
+        return start.getTime();
+    }
+
+    // Returns true when a request was started; the session flag prevents a retry loop after a failure.
+    function autoRegenerateForNewWeek() {
+        const weekStart = localWeekStartMillis();
+        const attemptKey = 'autoPlanAttempt:' + weekStart;
+        if (sessionStorage.getItem(attemptKey)) return false;
+        sessionStorage.setItem(attemptKey, '1');
+        generateWeeklyPlan({ force: false, weekStart, automatic: true });
+        return true;
+    }
+
+    async function generateWeeklyPlan(options = {}) {
         const button = document.getElementById('generate-plan-button');
         const status = document.getElementById('generate-plan-status');
         button.disabled = true;
         button.textContent = 'Generating...';
         status.classList.remove('hidden', 'text-red-600', 'text-emerald-700');
         status.classList.add('text-gray-600');
-        status.textContent = 'Creating your personalized 7-day plan. This can take a minute.';
+        status.textContent = options.automatic
+            ? 'A new week has started. Creating your plan for this week...'
+            : 'Creating your personalized 7-day plan. This can take a minute.';
 
         try {
             const response = await fetch('/api/plans/generate', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ force_regenerate: true })
+                body: JSON.stringify({
+                    force_regenerate: options.force !== false,
+                    week_start_date: options.weekStart ?? localWeekStartMillis()
+                })
             });
-            const data = await response.json();
+            const data = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(data.detail || 'Plan generation failed.');
             status.classList.remove('text-gray-600');
             status.classList.add('text-emerald-700');
@@ -193,7 +246,7 @@
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ feedback: form.querySelector('.meal-feedback').value })
             });
-            const data = await response.json();
+            const data = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(data.detail || 'Could not customize this recipe.');
             window.location.reload();
         } catch (error) {
@@ -202,21 +255,51 @@
         }
     }
 
-    async function updateRecipeSource(event, dayOffset, mealType) {
-        event.preventDefault();
-        const form = event.currentTarget;
-        const button = form.querySelector('button');
+    async function loadEatingOut(button, dayOffset, mealType) {
+        const results = button.parentElement.querySelector('.eating-out-results');
         button.disabled = true;
+        results.textContent = 'Searching nearby restaurants...';
         try {
-            const response = await fetch(`/api/plans/current/meals/${dayOffset}/${mealType.toLowerCase()}/source`, {
-                method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ source_url: form.querySelector('.recipe-source').value || null })
+            const response = await fetch(`/api/plans/current/meals/${dayOffset}/${mealType.toLowerCase()}/eating-out`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ limit: 5 })
             });
-            const data = await response.json();
-            if (!response.ok) throw new Error(data.detail || 'Could not update recipe link.');
-            window.location.reload();
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.detail || 'Could not find nearby alternatives.');
+            results.replaceChildren();
+            if (!data.venues.length) {
+                results.textContent = 'No nearby restaurants found for this meal.';
+                return;
+            }
+            for (const venue of data.venues) {
+                const card = document.createElement('article');
+                card.className = 'border-l-2 border-emerald-300 pl-3 py-1';
+                const name = document.createElement('h4');
+                name.className = 'text-sm font-semibold text-gray-900';
+                name.textContent = venue.name;
+                const meta = document.createElement('p');
+                meta.className = 'text-xs text-gray-500';
+                meta.textContent = [venue.venue_type, venue.price_level, venue.address].filter(Boolean).join(' · ');
+                const idea = document.createElement('p');
+                idea.className = 'mt-1 text-xs text-gray-700';
+                idea.textContent = `Order idea (unverified): ${venue.order_idea}`;
+                card.append(name, meta, idea);
+                if (venue.rationale) {
+                    const rationale = document.createElement('p'); rationale.className = 'mt-1 text-xs text-gray-500'; rationale.textContent = venue.rationale; card.append(rationale);
+                }
+                const links = document.createElement('div'); links.className = 'mt-1 flex gap-3 text-xs';
+                if (venue.google_maps_url) {
+                    const maps = document.createElement('a'); maps.href = venue.google_maps_url; maps.target = '_blank'; maps.rel = 'noopener noreferrer'; maps.textContent = 'Google Maps'; maps.className = 'text-emerald-700 underline'; links.append(maps);
+                }
+                if (venue.website_url) {
+                    const site = document.createElement('a'); site.href = venue.website_url; site.target = '_blank'; site.rel = 'noopener noreferrer'; site.textContent = 'Website'; site.className = 'text-emerald-700 underline'; links.append(site);
+                }
+                card.append(links);
+                results.append(card);
+            }
         } catch (error) {
-            alert(error.message);
+            results.textContent = error.message;
+        } finally {
             button.disabled = false;
         }
     }

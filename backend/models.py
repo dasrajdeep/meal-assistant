@@ -21,6 +21,7 @@ class User(Base):
     meal_logs = relationship("MealLogRecord", back_populates="user", cascade="all, delete-orphan")
     health_logs = relationship("HealthLogRecord", back_populates="user", cascade="all, delete-orphan")
     allergies = relationship("AllergyIntoleranceRecord", back_populates="user", cascade="all, delete-orphan")
+    pantry_items = relationship("PantryItemRecord", back_populates="user", cascade="all, delete-orphan")
 
 class UserPreference(Base):
     __tablename__ = "user_preferences"
@@ -36,6 +37,8 @@ class UserPreference(Base):
     preferred_recipe_sources = Column(Text, default="")
     custom_notes = Column(Text, default="")
     daily_calories = Column(Integer, default=2200)
+    venue_search_area = Column(String(255), default="", nullable=False)
+    updated_at = Column(BigInteger, default=lambda: int(time.time() * 1000), nullable=False)
 
     user = relationship("User", back_populates="preferences")
 
@@ -73,7 +76,6 @@ class PlannedMealRecord(Base):
     estimated_carbs_grams = Column(Float, nullable=True)
     estimated_fat_grams = Column(Float, nullable=True)
     rationale = Column(Text, default="")
-    source_url = Column(Text, nullable=True)
     is_completed = Column(Boolean, default=False)
     adjustment_feedback = Column(Text, nullable=True)
 
@@ -99,6 +101,7 @@ class MealLogRecord(Base):
     title = Column(String(255), nullable=False)
     description = Column(Text, default="")
     source = Column(String(50), default="COOKED")
+    meal_type = Column(String(50), nullable=True)
     restaurant_name = Column(String(255), nullable=True)
     timestamp = Column(BigInteger, default=lambda: int(time.time() * 1000), nullable=False)
     ingredients = Column(JSON, default=list)
@@ -140,3 +143,16 @@ class AllergyIntoleranceRecord(Base):
     detected_timestamp = Column(BigInteger, default=lambda: int(time.time() * 1000), nullable=False)
 
     user = relationship("User", back_populates="allergies")
+
+class PantryItemRecord(Base):
+    __tablename__ = "pantry_items"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(255), nullable=False)
+    quantity = Column(String(100), default="")
+    category = Column(String(100), default="Pantry")
+    notes = Column(Text, default="")
+    created_at = Column(BigInteger, default=lambda: int(time.time() * 1000), nullable=False)
+
+    user = relationship("User", back_populates="pantry_items")

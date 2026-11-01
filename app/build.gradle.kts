@@ -24,7 +24,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField("String", "GOOGLE_CLIENT_ID", "\"$googleWebClientId\"")
-        buildConfigField("String", "BACKEND_BASE_URL", "\"http://10.0.2.2:8001\"")
+        buildConfigField("String", "BACKEND_BASE_URL", "\"http://10.0.0.5:8001\"")
     }
 
     buildTypes {

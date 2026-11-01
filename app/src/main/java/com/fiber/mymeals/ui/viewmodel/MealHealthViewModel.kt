@@ -28,6 +28,30 @@ class MealHealthViewModel(application: Application) : AndroidViewModel(applicati
     val profile: StateFlow<UserProfile?> = repository.userProfile
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
+    init {
+        refresh()
+    }
+
+    fun refresh(idToken: String? = null) {
+        viewModelScope.launch {
+            _isRefreshing.value = true
+            try {
+                val user = repository.getProfileSync()
+                val token = idToken ?: user?.lastIdToken ?: user?.email
+                if (!token.isNullOrBlank()) {
+                    repository.syncWithBackend(token)
+                }
+            } catch (e: Exception) {
+                _errorMessage.value = e.localizedMessage
+            } finally {
+                _isRefreshing.value = false
+            }
+        }
+    }
+
     fun logCustomMeal(
         title: String,
         description: String,
@@ -135,10 +159,12 @@ class MealHealthViewModel(application: Application) : AndroidViewModel(applicati
         typicalIngredients: String,
         preferredRecipeSources: String,
         customNotes: String,
-        dailyCalories: Int?
+        dailyCalories: Int?,
+        venueSearchArea: String
     ) {
         viewModelScope.launch {
             val current = repository.getProfileSync() ?: UserProfile()
+            val now = System.currentTimeMillis()
             val updated = current.copy(
                 primaryGoal = primaryGoal,
                 nativeCuisine = nativeCuisine,
@@ -147,11 +173,13 @@ class MealHealthViewModel(application: Application) : AndroidViewModel(applicati
                 typicalIngredients = typicalIngredients,
                 preferredRecipeSources = preferredRecipeSources,
                 customNotes = customNotes,
-                dailyCalorieTarget = dailyCalories
+                dailyCalorieTarget = dailyCalories,
+                venueSearchArea = venueSearchArea.trim(),
+                updatedAt = now
             )
             repository.updateProfile(updated)
 
-            // Sync updated preferences with backend PostgreSQL service
+            // Live-first write to remote database
             val idToken = updated.lastIdToken
             if (!idToken.isNullOrBlank()) {
                 val backendService = com.fiber.mymeals.data.remote.BackendApiService()

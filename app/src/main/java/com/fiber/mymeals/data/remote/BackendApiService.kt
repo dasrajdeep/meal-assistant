@@ -50,7 +50,11 @@ data class BackendPreferencesDto(
     @SerialName("custom_notes")
     val customNotes: String = "",
     @SerialName("daily_calories")
-    val dailyCalories: Int? = 2200
+    val dailyCalories: Int? = 2200,
+    @SerialName("venue_search_area")
+    val venueSearchArea: String = "",
+    @SerialName("updated_at")
+    val updatedAt: Long? = null
 )
 
 @Serializable
@@ -80,8 +84,6 @@ data class BackendMealDto(
     @SerialName("estimated_fat_grams")
     val estimatedFatGrams: Float? = null,
     val rationale: String = "",
-    @SerialName("source_url")
-    val sourceUrl: String? = null,
     @SerialName("is_completed")
     val isCompleted: Boolean = false,
     @SerialName("adjustment_feedback")
@@ -113,7 +115,82 @@ data class BackendWeeklyPlanDto(
 @Serializable
 data class BackendPlanGenerationRequest(
     @SerialName("force_regenerate")
-    val forceRegenerate: Boolean = false
+    val forceRegenerate: Boolean = false,
+    @SerialName("week_start_date")
+    val weekStartDate: Long? = null
+)
+
+@Serializable
+data class BackendEatingOutRequest(val limit: Int = 5)
+
+@Serializable
+data class BackendEatingOutVenueDto(
+    @SerialName("place_id") val placeId: String,
+    val name: String,
+    val address: String = "",
+    @SerialName("venue_type") val venueType: String = "",
+    @SerialName("google_maps_url") val googleMapsUrl: String = "",
+    @SerialName("website_url") val websiteUrl: String = "",
+    @SerialName("price_level") val priceLevel: String? = null,
+    @SerialName("order_idea") val orderIdea: String,
+    val rationale: String = "",
+    @SerialName("order_idea_notice") val orderIdeaNotice: String = "Suggested idea only; menu availability and prices are not verified."
+)
+
+@Serializable
+data class BackendEatingOutResponse(
+    @SerialName("search_area") val searchArea: String,
+    val venues: List<BackendEatingOutVenueDto> = emptyList()
+)
+
+@Serializable
+data class BackendPantryItemDto(
+    val id: Long,
+    val name: String,
+    val quantity: String = "",
+    val category: String = "Pantry",
+    val notes: String = "",
+    @SerialName("created_at") val createdAt: Long = 0
+)
+
+@Serializable
+data class BackendPantryItemMutation(
+    val name: String,
+    val quantity: String = "",
+    val category: String = "Pantry",
+    val notes: String = ""
+)
+
+@Serializable
+data class BackendRecipeSuggestionRequest(
+    val count: Int = 5,
+    @SerialName("max_additional_ingredients") val maxAdditionalIngredients: Int = 5,
+    @SerialName("meal_type") val mealType: String? = null
+)
+
+@Serializable
+data class BackendRecipeIngredientDto(
+    val name: String,
+    val quantity: String = ""
+)
+
+@Serializable
+data class BackendRecipeSuggestionDto(
+    val title: String,
+    val description: String = "",
+    @SerialName("meal_type") val mealType: String = "OTHER",
+    @SerialName("prep_time_minutes") val prepTimeMinutes: Int? = null,
+    @SerialName("cook_time_minutes") val cookTimeMinutes: Int? = null,
+    val servings: Int = 1,
+    @SerialName("ingredients_available") val ingredientsAvailable: List<BackendRecipeIngredientDto> = emptyList(),
+    @SerialName("ingredients_to_get") val ingredientsToGet: List<BackendRecipeIngredientDto> = emptyList(),
+    val instructions: List<String> = emptyList(),
+    val rationale: String = ""
+)
+
+@Serializable
+data class BackendRecipeSuggestionResponse(
+    val recipes: List<BackendRecipeSuggestionDto> = emptyList()
 )
 
 @Serializable
@@ -166,11 +243,43 @@ data class BackendGroceryMutation(
 )
 
 @Serializable
+data class BackendMealLogDto(
+    val id: Long? = null,
+    val title: String,
+    val description: String = "",
+    val source: String = "COOKED",
+    @SerialName("meal_type") val mealType: String? = null,
+    @SerialName("restaurant_name") val restaurantName: String? = null,
+    val timestamp: Long = 0,
+    val ingredients: List<String> = emptyList(),
+    val adjustments: String? = null,
+    val calories: Int? = null,
+    @SerialName("sugar_grams") val sugarGrams: Float? = null
+)
+
+@Serializable
+data class BackendHealthLogDto(
+    val id: Long? = null,
+    @SerialName("meal_log_id") val mealLogId: Long? = null,
+    @SerialName("meal_title") val mealTitle: String? = null,
+    val timestamp: Long = 0,
+    @SerialName("energy_level") val energyLevel: Int = 3,
+    @SerialName("digestion_status") val digestionStatus: String = "Normal",
+    @SerialName("blood_sugar_status") val bloodSugarStatus: String? = null,
+    @SerialName("blood_sugar_value") val bloodSugarValue: Float? = null,
+    val weight: Float? = null,
+    val symptoms: List<String> = emptyList(),
+    @SerialName("feedback_notes") val feedbackNotes: String = ""
+)
+
+@Serializable
 data class BackendMealLogMutation(
     val title: String,
     val description: String = "",
     val source: String = "COOKED",
+    @SerialName("meal_type") val mealType: String? = null,
     @SerialName("restaurant_name") val restaurantName: String? = null,
+    val timestamp: Long? = null,
     val ingredients: List<String> = emptyList(),
     val adjustments: String? = null,
     val calories: Int? = null,
@@ -195,18 +304,10 @@ data class BackendCreatedRecord(val id: Long)
 class BackendApiService(
     private val configuredUrl: String = BuildConfig.BACKEND_BASE_URL
 ) {
-    // List of candidate endpoints for emulator (10.0.2.2), adb reverse (localhost), and LAN Wi-Fi IP (10.0.0.5)
-    private val baseUrls = listOf(
-        configuredUrl,
-        "http://localhost:8001",
-        "http://127.0.0.1:8001",
-        "http://10.0.0.5:8001",
-        "http://10.0.2.2:8001"
-    ).distinct()
-
     private val client = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(3, TimeUnit.SECONDS) // Fast 3-second connection failover
+        .readTimeout(180, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
     private val json = Json {
@@ -215,12 +316,39 @@ class BackendApiService(
         encodeDefaults = true
     }
 
+    companion object {
+        @Volatile
+        var customDebugUrl: String? = null
+
+        @Volatile
+        private var lastWorkingUrl: String? = null
+
+        fun setDebugBaseUrl(url: String?) {
+            customDebugUrl = url?.trim()?.ifBlank { null }?.let {
+                if (!it.startsWith("http://") && !it.startsWith("https://")) "http://$it" else it
+            }
+            lastWorkingUrl = null
+        }
+    }
+
     private suspend fun <T> tryAllUrls(action: (baseUrl: String) -> T?): T? {
-        for (url in baseUrls) {
+        val urlsToTry = listOfNotNull(
+            customDebugUrl,
+            lastWorkingUrl,
+            configuredUrl,
+            "http://10.0.0.5:8001"
+        ).distinct()
+
+        for (url in urlsToTry) {
             try {
                 val result = action(url)
-                if (result != null) return result
-            } catch (_: Exception) {}
+                if (result != null) {
+                    lastWorkingUrl = url
+                    return result
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("BackendApiService", "Failed connecting to $url: ${e.message}")
+            }
         }
         return null
     }
@@ -251,7 +379,9 @@ class BackendApiService(
             typicalIngredients = profile.typicalIngredients,
             preferredRecipeSources = profile.preferredRecipeSources,
             customNotes = profile.customNotes,
-            dailyCalories = profile.dailyCalorieTarget
+            dailyCalories = profile.dailyCalorieTarget,
+            venueSearchArea = profile.venueSearchArea,
+            updatedAt = profile.updatedAt
         )
         val body = json.encodeToString(payload).toRequestBody("application/json".toMediaType())
 
@@ -263,6 +393,67 @@ class BackendApiService(
                 .build()
             client.newCall(req).execute().use { if (it.isSuccessful) true else null }
         } ?: false
+    }
+
+    suspend fun fetchPantry(idToken: String): List<BackendPantryItemDto>? = withContext(Dispatchers.IO) {
+        tryAllUrls { url ->
+            val req = Request.Builder()
+                .url("$url/api/pantry")
+                .header("Authorization", "Bearer $idToken")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val responseBody = resp.body?.string() ?: return@use null
+                json.decodeFromString<List<BackendPantryItemDto>>(responseBody)
+            }
+        }
+    }
+
+    suspend fun addPantryItem(idToken: String, item: BackendPantryItemMutation): BackendPantryItemDto? = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(item).toRequestBody("application/json".toMediaType())
+        tryAllUrls { url ->
+            val req = Request.Builder()
+                .url("$url/api/pantry")
+                .header("Authorization", "Bearer $idToken")
+                .post(body)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val responseBody = resp.body?.string() ?: return@use null
+                json.decodeFromString<BackendPantryItemDto>(responseBody)
+            }
+        }
+    }
+
+    suspend fun deletePantryItem(idToken: String, itemId: Long): Boolean = withContext(Dispatchers.IO) {
+        tryAllUrls { url ->
+            val req = Request.Builder()
+                .url("$url/api/pantry/$itemId")
+                .header("Authorization", "Bearer $idToken")
+                .delete()
+                .build()
+            client.newCall(req).execute().use { if (it.isSuccessful) true else null }
+        } ?: false
+    }
+
+    suspend fun suggestRecipes(
+        idToken: String,
+        request: BackendRecipeSuggestionRequest
+    ): BackendRecipeSuggestionResponse? = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(request).toRequestBody("application/json".toMediaType())
+        tryAllUrls { url ->
+            val req = Request.Builder()
+                .url("$url/api/recipes/suggest")
+                .header("Authorization", "Bearer $idToken")
+                .post(body)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val responseBody = resp.body?.string() ?: return@use null
+                json.decodeFromString<BackendRecipeSuggestionResponse>(responseBody)
+            }
+        }
     }
 
     suspend fun fetchPreferences(idToken: String): BackendPreferencesDto? = withContext(Dispatchers.IO) {
@@ -297,9 +488,10 @@ class BackendApiService(
 
     suspend fun generateCurrentPlan(
         idToken: String,
-        forceRegenerate: Boolean
+        forceRegenerate: Boolean,
+        weekStartDate: Long? = null
     ): BackendWeeklyPlanDto? = withContext(Dispatchers.IO) {
-        val payload = BackendPlanGenerationRequest(forceRegenerate)
+        val payload = BackendPlanGenerationRequest(forceRegenerate, weekStartDate)
         val body = json.encodeToString(payload).toRequestBody("application/json".toMediaType())
         tryAllUrls { url ->
             val req = Request.Builder()
@@ -311,6 +503,28 @@ class BackendApiService(
                 if (!resp.isSuccessful) return@use null
                 val str = resp.body?.string() ?: return@use null
                 json.decodeFromString<BackendWeeklyPlanDto>(str)
+            }
+        }
+    }
+
+    suspend fun findEatingOutAlternatives(
+        idToken: String,
+        dayOfWeek: Int,
+        mealType: String,
+        limit: Int = 5
+    ): BackendEatingOutResponse? = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(BackendEatingOutRequest(limit))
+            .toRequestBody("application/json".toMediaType())
+        tryAllUrls { url ->
+            val req = Request.Builder()
+                .url("$url/api/plans/current/meals/$dayOfWeek/${mealType.lowercase()}/eating-out")
+                .header("Authorization", "Bearer $idToken")
+                .post(body)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val responseBody = resp.body?.string() ?: return@use null
+                json.decodeFromString<BackendEatingOutResponse>(responseBody)
             }
         }
     }
@@ -453,6 +667,21 @@ class BackendApiService(
         }
     }
 
+    suspend fun fetchMealLogs(idToken: String): List<BackendMealLogDto>? = withContext(Dispatchers.IO) {
+        tryAllUrls { url ->
+            val req = Request.Builder()
+                .url("$url/api/meal-logs")
+                .header("Authorization", "Bearer $idToken")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val responseBody = resp.body?.string() ?: return@use null
+                json.decodeFromString<List<BackendMealLogDto>>(responseBody)
+            }
+        }
+    }
+
     suspend fun createMealLog(idToken: String, meal: BackendMealLogMutation): Boolean = withContext(Dispatchers.IO) {
         val body = json.encodeToString(meal).toRequestBody("application/json".toMediaType())
         tryAllUrls { url ->
@@ -463,6 +692,21 @@ class BackendApiService(
                 .build()
             client.newCall(req).execute().use { if (it.isSuccessful) true else null }
         } ?: false
+    }
+
+    suspend fun fetchHealthLogs(idToken: String): List<BackendHealthLogDto>? = withContext(Dispatchers.IO) {
+        tryAllUrls { url ->
+            val req = Request.Builder()
+                .url("$url/api/health-logs")
+                .header("Authorization", "Bearer $idToken")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val responseBody = resp.body?.string() ?: return@use null
+                json.decodeFromString<List<BackendHealthLogDto>>(responseBody)
+            }
+        }
     }
 
     suspend fun createHealthLog(idToken: String, health: BackendHealthLogMutation): Boolean = withContext(Dispatchers.IO) {
@@ -504,7 +748,6 @@ class BackendApiService(
                     estimatedCarbsGrams = it.estimatedCarbsGrams,
                     estimatedFatGrams = it.estimatedFatGrams,
                     rationale = it.rationale,
-                    sourceUrl = it.sourceUrl,
                     isCompleted = it.isCompleted,
                     adjustmentFeedback = it.adjustmentFeedback
                 )

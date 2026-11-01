@@ -20,16 +20,45 @@ def verify_google_id_token(token_string: str) -> dict:
         )
         return idinfo
     except Exception as e:
-        # If running in local testing with mock/dev tokens
-        if settings.ENV == "development" and token_string.startswith("mock-token-"):
-            email = token_string.replace("mock-token-", "")
-            return {
-                "sub": f"mock-{email}",
-                "email": email,
-                "name": email.split("@")[0].title(),
-                "picture": None,
-                "exp": int(time.time()) + 3600
-            }
+        # Development fallback: support direct email, mock tokens, or expired/audience-mismatched JWTs during dev testing
+        if settings.ENV == "development":
+            if token_string.startswith("mock-token-"):
+                email = token_string.replace("mock-token-", "")
+                return {
+                    "sub": f"mock-{email}",
+                    "email": email,
+                    "name": email.split("@")[0].title(),
+                    "picture": None,
+                    "exp": int(time.time()) + 3600
+                }
+            if "@" in token_string and not token_string.startswith("eyJ"):
+                email = token_string.strip()
+                return {
+                    "sub": f"dev-{email}",
+                    "email": email,
+                    "name": email.split("@")[0].title(),
+                    "picture": None,
+                    "exp": int(time.time()) + 3600
+                }
+            # If it's a JWT that expired or has client ID variance in development, decode payload without external library
+            try:
+                import base64
+                import json
+                parts = token_string.split(".")
+                if len(parts) >= 2:
+                    padded = parts[1] + "=" * (-len(parts[1]) % 4)
+                    payload_bytes = base64.urlsafe_b64decode(padded)
+                    unverified = json.loads(payload_bytes.decode("utf-8"))
+                    if "email" in unverified:
+                        return {
+                            "sub": unverified.get("sub", unverified["email"]),
+                            "email": unverified["email"],
+                            "name": unverified.get("name", unverified["email"].split("@")[0].title()),
+                            "picture": unverified.get("picture"),
+                            "exp": int(time.time()) + 86400
+                        }
+            except Exception:
+                pass
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Invalid Google ID token: {str(e)}"

@@ -4,10 +4,11 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 from database import get_db
 from models import (
-    AllergyIntoleranceRecord, HealthLogRecord, MealLogRecord, User, UserPreference,
+    AllergyIntoleranceRecord, HealthLogRecord, MealLogRecord, PantryItemRecord, User, UserPreference,
     WeeklyPlanRecord, PlannedMealRecord, GroceryItemRecord
 )
 from auth import verify_google_id_token, get_or_create_user
+from routers.api import backfill_completed_meal_logs
 from config import settings
 import os
 import time
@@ -144,11 +145,27 @@ def groceries_page(request: Request, db: Session = Depends(get_db)):
     )
 
 
+@router.get("/pantry", response_class=HTMLResponse)
+def pantry_page(request: Request, db: Session = Depends(get_db)):
+    user = get_web_user(request, db)
+    if not user:
+        return RedirectResponse(url="/")
+    pantry_items = db.query(PantryItemRecord).filter(
+        PantryItemRecord.user_id == user.id
+    ).order_by(PantryItemRecord.category.asc(), PantryItemRecord.name.asc()).all()
+    return templates.TemplateResponse(
+        request=request,
+        name="pantry.html",
+        context={"user": user, "pantry_items": pantry_items},
+    )
+
+
 @router.get("/meals", response_class=HTMLResponse)
 def meals_page(request: Request, db: Session = Depends(get_db)):
     user = get_web_user(request, db)
     if not user:
         return RedirectResponse(url="/")
+    backfill_completed_meal_logs(db, user)
     meals = db.query(MealLogRecord).filter(
         MealLogRecord.user_id == user.id
     ).order_by(MealLogRecord.timestamp.desc()).limit(100).all()

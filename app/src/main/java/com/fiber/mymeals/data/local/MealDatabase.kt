@@ -19,7 +19,7 @@ import com.fiber.mymeals.data.model.*
         AllergyIntoleranceRecord::class,
         UserProfile::class
     ],
-    version = 8,
+    version = 11,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -68,6 +68,57 @@ abstract class MealDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE user_profile ADD COLUMN venueSearchArea TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        // SQLite DROP COLUMN needs API 34+, so rebuild the table without sourceUrl.
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE planned_meals_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        weeklyPlanId INTEGER NOT NULL,
+                        dayOfWeek INTEGER NOT NULL,
+                        mealType TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        ingredients TEXT NOT NULL,
+                        instructions TEXT NOT NULL,
+                        prepTimeMinutes INTEGER,
+                        cookTimeMinutes INTEGER,
+                        servings INTEGER,
+                        estimatedCalories INTEGER,
+                        estimatedSugarGrams REAL,
+                        estimatedProteinGrams REAL,
+                        estimatedCarbsGrams REAL,
+                        estimatedFatGrams REAL,
+                        rationale TEXT NOT NULL,
+                        isCompleted INTEGER NOT NULL,
+                        adjustmentFeedback TEXT,
+                        completedTimestamp INTEGER
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    INSERT INTO planned_meals_new (
+                        id, weeklyPlanId, dayOfWeek, mealType, title, description, ingredients, instructions,
+                        prepTimeMinutes, cookTimeMinutes, servings, estimatedCalories, estimatedSugarGrams,
+                        estimatedProteinGrams, estimatedCarbsGrams, estimatedFatGrams, rationale, isCompleted,
+                        adjustmentFeedback, completedTimestamp
+                    )
+                    SELECT id, weeklyPlanId, dayOfWeek, mealType, title, description, ingredients, instructions,
+                        prepTimeMinutes, cookTimeMinutes, servings, estimatedCalories, estimatedSugarGrams,
+                        estimatedProteinGrams, estimatedCarbsGrams, estimatedFatGrams, rationale, isCompleted,
+                        adjustmentFeedback, completedTimestamp
+                    FROM planned_meals
+                """.trimIndent())
+                db.execSQL("DROP TABLE planned_meals")
+                db.execSQL("ALTER TABLE planned_meals_new RENAME TO planned_meals")
+            }
+        }
+
         @Volatile
         private var INSTANCE: MealDatabase? = null
 
@@ -77,7 +128,7 @@ abstract class MealDatabase : RoomDatabase() {
                     context.applicationContext,
                     MealDatabase::class.java,
                     "mymeals_database"
-                ).addMigrations(MIGRATION_7_8)
+                ).addMigrations(MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                 INSTANCE = instance

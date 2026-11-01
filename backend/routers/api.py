@@ -1,9 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException
+import time
 from sqlalchemy.orm import Session
 from database import get_db
 from models import (
     AllergyIntoleranceRecord, HealthLogRecord, MealLogRecord, User, UserPreference,
-    WeeklyPlanRecord, PlannedMealRecord, GroceryItemRecord
+    WeeklyPlanRecord, PlannedMealRecord, GroceryItemRecord, PantryItemRecord
 )
 from schemas import (
     TokenVerificationRequest, UserResponse, UserPreferencesDto,
@@ -12,15 +13,105 @@ from schemas import (
     GroceryItemCreate, GroceryItemUpdate, CurrentGroceryUpdate, MealLogCreate, MealLogDto,
     HealthLogCreate, HealthLogDto, AllergyCreate, AllergyUpdate, AllergyDto,
     MealFeedbackRequest, AllergyAnalysisRequest, PlannedMealCompletionRequest,
-    PlannedMealSourceRequest
+    PantryItemCreate, PantryItemUpdate, PantryItemDto,
+    RecipeSuggestionRequest, RecipeSuggestionResponse, EatingOutRequest, EatingOutResponse
 )
 from auth import get_current_user, verify_google_id_token, get_or_create_user
 from plan_generation import (
-    PlanGenerationError, analyze_allergy_feedback, customize_meal,
-    current_week_start_timestamp, generate_weekly_plan
+    PlanGenerationError, analyze_allergy_feedback, build_history_context, customize_meal,
+    current_week_start_timestamp, generate_weekly_plan, suggest_recipes
 )
+from eating_out import PlacesSearchError, make_order_ideas, search_places
 
 router = APIRouter(prefix="/api", tags=["API"])
+
+
+def _planned_meal_log(user: User, meal: PlannedMealRecord, adjustments: str | None) -> MealLogRecord:
+    return MealLogRecord(
+        user_id=user.id,
+        title=meal.title,
+        description=meal.description,
+        source="PLANNED",
+        meal_type=meal.meal_type,
+        ingredients=meal.ingredients,
+        adjustments=adjustments,
+        calories=meal.estimated_calories,
+        sugar_grams=meal.estimated_sugar_grams,
+    )
+
+
+def _apply_meal_completion(db: Session, user: User, meal: PlannedMealRecord, is_completed: bool, feedback: str | None):
+    was_completed = meal.is_completed
+    meal.is_completed = is_completed
+    if feedback is not None:
+        meal.adjustment_feedback = feedback
+    if is_completed and not was_completed:
+        db.add(_planned_meal_log(user, meal, meal.adjustment_feedback))
+    elif was_completed and not is_completed:
+        # Logs carry no link to the planned meal, so match the newest one by title.
+        log = db.query(MealLogRecord).filter(
+            MealLogRecord.user_id == user.id,
+            MealLogRecord.source == "PLANNED",
+            MealLogRecord.title == meal.title,
+        ).order_by(MealLogRecord.timestamp.desc()).first()
+        if log:
+            db.delete(log)
+
+
+def backfill_completed_meal_logs(db: Session, user: User) -> None:
+    completed = db.query(PlannedMealRecord).join(WeeklyPlanRecord).filter(
+        WeeklyPlanRecord.user_id == user.id,
+        PlannedMealRecord.is_completed.is_(True),
+    ).all()
+    if not completed:
+        return
+    planned_logs = db.query(MealLogRecord).filter(
+        MealLogRecord.user_id == user.id, MealLogRecord.source == "PLANNED"
+    ).all()
+    logged = {log.title for log in planned_logs}
+    meal_types = {meal.title: meal.meal_type for meal in completed}
+    changed = False
+    for log in planned_logs:
+        if log.meal_type is None and log.title in meal_types:
+            log.meal_type = meal_types[log.title]
+            changed = True
+    for meal in completed:
+        if meal.title not in logged:
+            db.add(_planned_meal_log(user, meal, meal.adjustment_feedback))
+            logged.add(meal.title)
+            changed = True
+    if changed:
+        db.commit()
+
+
+def _load_history(db: Session, user: User) -> dict:
+    backfill_completed_meal_logs(db, user)
+    eaten = db.query(MealLogRecord).filter(MealLogRecord.user_id == user.id).order_by(
+        MealLogRecord.timestamp.desc()).limit(30).all()
+    feedback = db.query(PlannedMealRecord).join(WeeklyPlanRecord).filter(
+        WeeklyPlanRecord.user_id == user.id,
+        PlannedMealRecord.adjustment_feedback.isnot(None),
+        PlannedMealRecord.adjustment_feedback != "",
+    ).order_by(PlannedMealRecord.id.desc()).limit(20).all()
+    allergies = db.query(AllergyIntoleranceRecord).filter(
+        AllergyIntoleranceRecord.user_id == user.id,
+        AllergyIntoleranceRecord.is_active.is_(True),
+    ).all()
+    health = db.query(HealthLogRecord).filter(HealthLogRecord.user_id == user.id).order_by(
+        HealthLogRecord.timestamp.desc()).limit(30).all()
+    return {
+        "eaten": [
+            {"title": m.title, "source": m.source, "adjustments": m.adjustments, "ingredients": m.ingredients}
+            for m in eaten
+        ],
+        "feedback": [{"title": m.title, "feedback": m.adjustment_feedback} for m in feedback],
+        "allergies": [{"allergen": a.allergen, "severity": a.severity} for a in allergies],
+        "symptoms": [
+            {"meal": h.meal_title, "digestion": h.digestion_status, "symptoms": h.symptoms or []}
+            for h in health
+            if h.symptoms or h.digestion_status not in ("Normal", "Great")
+        ][:10],
+    }
 
 
 def _save_plan(db: Session, user: User, plan_dto: WeeklyPlanDto) -> WeeklyPlanDto:
@@ -55,7 +146,6 @@ def _save_plan(db: Session, user: User, plan_dto: WeeklyPlanDto) -> WeeklyPlanDt
             estimated_carbs_grams=meal.estimated_carbs_grams,
             estimated_fat_grams=meal.estimated_fat_grams,
             rationale=meal.rationale,
-            source_url=meal.source_url,
             is_completed=meal.is_completed,
             adjustment_feedback=meal.adjustment_feedback,
         )
@@ -117,14 +207,126 @@ def update_user_preferences(
     pref.native_cuisine = pref_dto.native_cuisine
     pref.staple_foods = pref_dto.staple_foods
     pref.breakfast_preferences = pref_dto.breakfast_preferences
+    incoming_timestamp = pref_dto.updated_at or int(time.time() * 1000)
+
+    # Timestamp consistency: only overwrite if incoming timestamp is newer or equal
+    if pref.updated_at and incoming_timestamp < pref.updated_at:
+        return pref
+
+    pref.primary_goal = pref_dto.primary_goal
+    pref.native_cuisine = pref_dto.native_cuisine
+    pref.staple_foods = pref_dto.staple_foods
+    pref.breakfast_preferences = pref_dto.breakfast_preferences
     pref.typical_ingredients = pref_dto.typical_ingredients
     pref.preferred_recipe_sources = pref_dto.preferred_recipe_sources
     pref.custom_notes = pref_dto.custom_notes
     pref.daily_calories = pref_dto.daily_calories
+    pref.venue_search_area = pref_dto.venue_search_area.strip()
+    pref.updated_at = incoming_timestamp
 
     db.commit()
     db.refresh(pref)
     return pref
+
+
+@router.get("/pantry", response_model=list[PantryItemDto])
+def list_pantry(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return db.query(PantryItemRecord).filter(
+        PantryItemRecord.user_id == user.id
+    ).order_by(PantryItemRecord.category.asc(), PantryItemRecord.name.asc()).all()
+
+
+@router.post("/pantry", response_model=PantryItemDto, status_code=201)
+def add_pantry_item(
+    item: PantryItemCreate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    existing = db.query(PantryItemRecord).filter(
+        PantryItemRecord.user_id == user.id,
+        PantryItemRecord.name.ilike(item.name.strip()),
+    ).first()
+    if existing:
+        existing.quantity = item.quantity
+        existing.category = item.category
+        existing.notes = item.notes
+        db.commit()
+        db.refresh(existing)
+        return PantryItemDto.model_validate(existing)
+
+    record = PantryItemRecord(user_id=user.id, **item.model_dump())
+    record.name = item.name.strip()
+    db.add(record)
+    db.commit()
+    db.refresh(record)
+    return PantryItemDto.model_validate(record)
+
+
+@router.patch("/pantry/{item_id}", response_model=PantryItemDto)
+def update_pantry_item(
+    item_id: int,
+    update: PantryItemUpdate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    record = db.query(PantryItemRecord).filter(
+        PantryItemRecord.id == item_id,
+        PantryItemRecord.user_id == user.id,
+    ).first()
+    if not record:
+        raise HTTPException(status_code=404, detail="Pantry item not found")
+    for field, value in update.model_dump(exclude_unset=True).items():
+        setattr(record, field, value.strip() if field == "name" and value is not None else value)
+    db.commit()
+    db.refresh(record)
+    return PantryItemDto.model_validate(record)
+
+
+@router.delete("/pantry/{item_id}")
+def delete_pantry_item(
+    item_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    record = db.query(PantryItemRecord).filter(
+        PantryItemRecord.id == item_id,
+        PantryItemRecord.user_id == user.id,
+    ).first()
+    if not record:
+        raise HTTPException(status_code=404, detail="Pantry item not found")
+    db.delete(record)
+    db.commit()
+    return {"status": "success"}
+
+
+@router.post("/recipes/suggest", response_model=RecipeSuggestionResponse)
+def suggest_user_recipes(
+    request: RecipeSuggestionRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    pantry = db.query(PantryItemRecord).filter(
+        PantryItemRecord.user_id == user.id
+    ).order_by(PantryItemRecord.name.asc()).all()
+    if not pantry:
+        raise HTTPException(status_code=400, detail="Add ingredients to your pantry before requesting recipe suggestions.")
+    preferences = db.query(UserPreference).filter(UserPreference.user_id == user.id).first()
+    if not preferences:
+        preferences = UserPreference(user_id=user.id)
+    allergies = [item.allergen for item in db.query(AllergyIntoleranceRecord).filter(
+        AllergyIntoleranceRecord.user_id == user.id,
+        AllergyIntoleranceRecord.is_active.is_(True),
+    ).all()]
+    try:
+        recipes = suggest_recipes(
+            preferences,
+            [PantryItemDto.model_validate(item) for item in pantry],
+            allergies,
+            request,
+        )
+    except PlanGenerationError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return RecipeSuggestionResponse(recipes=recipes)
 
 @router.get("/plans/current", response_model=WeeklyPlanDto)
 def get_current_weekly_plan(
@@ -158,13 +360,22 @@ def generate_current_weekly_plan(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    week_start = current_week_start_timestamp()
+    if request.week_start_date is not None:
+        # Clients send their local Saturday midnight so a new week is judged in the user's time zone.
+        if abs(request.week_start_date - int(time.time() * 1000)) > 8 * 86400000:
+            raise HTTPException(status_code=422, detail="week_start_date must be within the current week")
+        week_start = request.week_start_date
+
     if not request.force_regenerate:
         existing = db.query(WeeklyPlanRecord).filter(
             WeeklyPlanRecord.user_id == user.id,
-            WeeklyPlanRecord.week_start_date == current_week_start_timestamp(),
             WeeklyPlanRecord.is_active.is_(True),
-        ).first()
-        if existing:
+            WeeklyPlanRecord.week_start_date >= week_start - 86400000,
+            WeeklyPlanRecord.week_start_date <= week_start + 86400000,
+        ).order_by(WeeklyPlanRecord.week_start_date.desc()).first()
+
+        if existing and existing.meals:
             return WeeklyPlanDto(
                 id=existing.id,
                 week_start_date=existing.week_start_date,
@@ -180,11 +391,76 @@ def generate_current_weekly_plan(
         db.add(preferences)
         db.flush()
 
+    pantry_records = db.query(PantryItemRecord).filter(PantryItemRecord.user_id == user.id).all()
+    pantry_dtos = [PantryItemDto.model_validate(p) for p in pantry_records]
+
     try:
-        plan = generate_weekly_plan(preferences, current_week_start_timestamp())
+        import inspect
+        sig = inspect.signature(generate_weekly_plan)
+        if "pantry_items" in sig.parameters:
+            plan = generate_weekly_plan(
+                preferences,
+                week_start,
+                build_history_context(**_load_history(db, user)),
+                pantry_items=pantry_dtos
+            )
+        else:
+            plan = generate_weekly_plan(
+                preferences,
+                week_start,
+                build_history_context(**_load_history(db, user))
+            )
     except PlanGenerationError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return _save_plan(db, user, plan)
+
+
+@router.post(
+    "/plans/current/meals/{day_of_week}/{meal_type}/eating-out",
+    response_model=EatingOutResponse,
+)
+def suggest_eating_out_for_meal(
+    day_of_week: int,
+    meal_type: str,
+    request: EatingOutRequest = EatingOutRequest(),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if day_of_week not in range(7):
+        raise HTTPException(status_code=422, detail="day_of_week must be between 0 and 6")
+    plan = db.query(WeeklyPlanRecord).filter(
+        WeeklyPlanRecord.user_id == user.id,
+        WeeklyPlanRecord.is_active.is_(True),
+    ).order_by(WeeklyPlanRecord.week_start_date.desc()).first()
+    if not plan:
+        raise HTTPException(status_code=404, detail="No active plan found")
+    meal = db.query(PlannedMealRecord).filter(
+        PlannedMealRecord.weekly_plan_id == plan.id,
+        PlannedMealRecord.day_of_week == day_of_week,
+        PlannedMealRecord.meal_type == meal_type.upper(),
+    ).first()
+    if not meal:
+        raise HTTPException(status_code=404, detail="Meal not found")
+
+    preferences = db.query(UserPreference).filter(UserPreference.user_id == user.id).first()
+    search_area = preferences.venue_search_area.strip() if preferences else ""
+    if not search_area:
+        raise HTTPException(status_code=400, detail="Set a city or ZIP code in preferences to find nearby restaurants.")
+    if not preferences:
+        preferences = UserPreference(user_id=user.id)
+
+    allergies = [item.allergen for item in db.query(AllergyIntoleranceRecord).filter(
+        AllergyIntoleranceRecord.user_id == user.id,
+        AllergyIntoleranceRecord.is_active.is_(True),
+    ).all()]
+    try:
+        places = search_places(meal.title, meal.description, search_area, request.limit)
+        venues = make_order_ideas(meal, preferences, allergies, places)
+    except PlacesSearchError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except PlanGenerationError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return EatingOutResponse(search_area=search_area, venues=venues)
 
 @router.post("/plans", response_model=WeeklyPlanDto)
 def save_weekly_plan(
@@ -281,6 +557,7 @@ def delete_grocery_item(
 
 @router.get("/meal-logs", response_model=list[MealLogDto])
 def list_meal_logs(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    backfill_completed_meal_logs(db, user)
     return db.query(MealLogRecord).filter(
         MealLogRecord.user_id == user.id
     ).order_by(MealLogRecord.timestamp.desc()).limit(200).all()
@@ -423,9 +700,7 @@ def complete_meal(
     if not meal:
         raise HTTPException(status_code=404, detail="Meal not found")
 
-    meal.is_completed = req.is_completed
-    if req.adjustment_feedback is not None:
-        meal.adjustment_feedback = req.adjustment_feedback
+    _apply_meal_completion(db, user, meal, req.is_completed, req.adjustment_feedback)
     db.commit()
     return {"status": "success", "id": meal.id}
 
@@ -452,49 +727,9 @@ def complete_current_plan_meal(
     if not meal:
         raise HTTPException(status_code=404, detail="Meal not found")
 
-    was_completed = meal.is_completed
-    meal.is_completed = request.is_completed
-    if request.adjustment_feedback is not None:
-        meal.adjustment_feedback = request.adjustment_feedback
-    if request.is_completed and not was_completed:
-        db.add(MealLogRecord(
-            user_id=user.id,
-            title=meal.title,
-            description=meal.description,
-            source="PLANNED",
-            ingredients=meal.ingredients,
-            adjustments=request.adjustment_feedback,
-            calories=meal.estimated_calories,
-            sugar_grams=meal.estimated_sugar_grams,
-        ))
+    _apply_meal_completion(db, user, meal, request.is_completed, request.adjustment_feedback)
     db.commit()
     return {"status": "success", "day_of_week": day_of_week, "meal_type": meal.meal_type}
-
-@router.patch("/plans/current/meals/{day_of_week}/{meal_type}/source", response_model=PlannedMealDto)
-def update_current_plan_meal_source(
-    day_of_week: int,
-    meal_type: str,
-    request: PlannedMealSourceRequest,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    plan = db.query(WeeklyPlanRecord).filter(
-        WeeklyPlanRecord.user_id == user.id,
-        WeeklyPlanRecord.is_active.is_(True),
-    ).first()
-    if not plan:
-        raise HTTPException(status_code=404, detail="No active plan found")
-    meal = db.query(PlannedMealRecord).filter(
-        PlannedMealRecord.weekly_plan_id == plan.id,
-        PlannedMealRecord.day_of_week == day_of_week,
-        PlannedMealRecord.meal_type == meal_type.upper(),
-    ).first()
-    if not meal:
-        raise HTTPException(status_code=404, detail="Meal not found")
-    meal.source_url = request.source_url
-    db.commit()
-    db.refresh(meal)
-    return PlannedMealDto.model_validate(meal)
 
 
 @router.post("/plans/current/meals/{day_of_week}/{meal_type}/customize", response_model=PlannedMealDto)
@@ -586,7 +821,7 @@ def analyze_user_allergy_feedback(
     return [AllergyDto.model_validate(record) for record in created]
 
 @router.put("/meals/{meal_id}/customize", response_model=PlannedMealDto)
-def customize_meal(
+def customize_meal_by_id(
     meal_id: int,
     req: MealCustomizeRequest,
     user: User = Depends(get_current_user),

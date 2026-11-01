@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RestaurantMenu
 import androidx.compose.material.icons.filled.ShoppingCart
@@ -22,15 +23,18 @@ import com.fiber.mymeals.ui.screens.GroceryListScreen
 import com.fiber.mymeals.ui.screens.HealthTrackerScreen
 import com.fiber.mymeals.ui.screens.LogMealScreen
 import com.fiber.mymeals.ui.screens.ProfileSettingsScreen
+import com.fiber.mymeals.ui.screens.PantryScreen
 import com.fiber.mymeals.ui.screens.WeeklyPlanScreen
 import com.fiber.mymeals.ui.theme.MyMealsTheme
 import com.fiber.mymeals.ui.viewmodel.AuthViewModel
 import com.fiber.mymeals.ui.viewmodel.MealHealthViewModel
 import com.fiber.mymeals.ui.viewmodel.PlanViewModel
+import com.fiber.mymeals.ui.viewmodel.PantryViewModel
 
 enum class NavDestination(val label: String, val icon: ImageVector) {
     WEEKLY_PLAN("Plan", Icons.Default.DateRange),
     GROCERY("Grocery", Icons.Default.ShoppingCart),
+    PANTRY("Pantry", Icons.Default.Inventory2),
     LOG_MEAL("Meals", Icons.Default.RestaurantMenu),
     HEALTH("Health", Icons.Default.Favorite),
     PROFILE("Profile", Icons.Default.Person)
@@ -39,8 +43,14 @@ enum class NavDestination(val label: String, val icon: ImageVector) {
 class MainActivity : ComponentActivity() {
 
     private val planViewModel: PlanViewModel by viewModels()
+    private val pantryViewModel: PantryViewModel by viewModels()
     private val mealHealthViewModel: MealHealthViewModel by viewModels()
     private val authViewModel: AuthViewModel by viewModels()
+
+    override fun onResume() {
+        super.onResume()
+        planViewModel.refreshIfNewWeek()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,9 +62,12 @@ class MainActivity : ComponentActivity() {
                 var mealToTrackHealth by remember { mutableStateOf<MealRecord?>(null) }
 
                 LaunchedEffect(authState.idToken, authState.isSignedIn) {
-                    planViewModel.updateGoogleIdToken(
-                        if (authState.isSignedIn) authState.idToken else null
-                    )
+                    val token = if (authState.isSignedIn) authState.idToken else null
+                    planViewModel.updateGoogleIdToken(token)
+                    pantryViewModel.updateIdToken(if (authState.isSignedIn) authState.idToken else null)
+                    if (token != null) {
+                        mealHealthViewModel.refresh(token)
+                    }
                 }
 
                 if (!authState.isSignedIn) {
@@ -81,7 +94,6 @@ class MainActivity : ComponentActivity() {
                         NavDestination.WEEKLY_PLAN -> {
                             WeeklyPlanScreen(
                                 viewModel = planViewModel,
-                                onSyncFromAccount = { authViewModel.signInWithGoogle(this@MainActivity) },
                                 onNavigateToLogMeal = { currentDestination = NavDestination.LOG_MEAL },
                                 modifier = Modifier.padding(innerPadding)
                             )
@@ -89,6 +101,12 @@ class MainActivity : ComponentActivity() {
                         NavDestination.GROCERY -> {
                             GroceryListScreen(
                                 viewModel = planViewModel,
+                                modifier = Modifier.padding(innerPadding)
+                            )
+                        }
+                        NavDestination.PANTRY -> {
+                            PantryScreen(
+                                viewModel = pantryViewModel,
                                 modifier = Modifier.padding(innerPadding)
                             )
                         }

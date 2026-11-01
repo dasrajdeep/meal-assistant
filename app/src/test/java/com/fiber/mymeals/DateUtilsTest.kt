@@ -8,6 +8,44 @@ import java.util.Calendar
 class DateUtilsTest {
 
     @Test
+    fun testPlanDayOffsetForToday() {
+        val saturday = Calendar.getInstance().apply {
+            clear()
+            set(2026, Calendar.OCTOBER, 24, 0, 0, 0)
+        }.timeInMillis
+        val tuesdayAfternoon = Calendar.getInstance().apply {
+            clear()
+            set(2026, Calendar.OCTOBER, 27, 15, 30, 0)
+        }.timeInMillis
+        assertEquals(0, DateUtils.getPlanDayOffsetForToday(saturday, saturday))
+        assertEquals(3, DateUtils.getPlanDayOffsetForToday(saturday, tuesdayAfternoon))
+        val tuesdayMidnight = Calendar.getInstance().apply {
+            clear()
+            set(2026, Calendar.OCTOBER, 27, 0, 0, 0)
+        }.timeInMillis
+        assertEquals(-3, DateUtils.getPlanDayOffsetForToday(tuesdayMidnight, saturday))
+    }
+
+    @Test
+    fun testServerUtcMidnightWeekStartKeepsTodayEditableInWesternTimezones() {
+        val original = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("America/Los_Angeles"))
+            val utcSaturday = java.util.GregorianCalendar(java.util.TimeZone.getTimeZone("UTC")).apply {
+                clear()
+                set(2026, Calendar.OCTOBER, 31, 0, 0, 0)
+            }.timeInMillis
+            val saturdayEvening = Calendar.getInstance().apply {
+                clear()
+                set(2026, Calendar.OCTOBER, 31, 17, 49, 0)
+            }.timeInMillis
+            assertEquals(0, DateUtils.getPlanDayOffsetForToday(utcSaturday, saturdayEvening))
+        } finally {
+            java.util.TimeZone.setDefault(original)
+        }
+    }
+
+    @Test
     fun testSaturdayStartOfWeek() {
         // Sunday: 2025-05-18 12:00:00
         val cal = Calendar.getInstance().apply {

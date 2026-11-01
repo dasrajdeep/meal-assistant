@@ -58,6 +58,20 @@ object DateUtils {
         return diffDays.coerceIn(0, 6)
     }
 
+    /** Day index of today within a plan starting at [weekStartMillis]; negative if the plan is in the future. */
+    fun getPlanDayOffsetForToday(weekStartMillis: Long, nowMillis: Long = System.currentTimeMillis()): Int {
+        val startOfToday = Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val dayMillis = 24L * 60 * 60 * 1000
+        // Server-created plans start at UTC midnight, which is the previous evening locally, so round instead of using the local date.
+        return Math.round((startOfToday - weekStartMillis).toDouble() / dayMillis).toInt()
+    }
+
     fun getDayLabel(dayOffset: Int): String {
         return when (dayOffset) {
             0 -> "Saturday"

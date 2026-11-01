@@ -8,6 +8,7 @@ class Settings(BaseSettings):
         "YOUR_GOOGLE_WEB_CLIENT_ID.apps.googleusercontent.com"
     )
     OPENAI_SECRET_VERSION: str = os.getenv("OPENAI_SECRET_VERSION", "")
+    GOOGLE_PLACES_SECRET_VERSION: str = os.getenv("GOOGLE_PLACES_SECRET_VERSION", "")
 
     # Database connection parameters
     DB_USER: str = os.getenv("DB_USER", "postgres")

@@ -22,6 +22,8 @@ class UserPreferencesDto(BaseModel):
     preferred_recipe_sources: str = ""
     custom_notes: str = ""
     daily_calories: Optional[int] = 2200
+    venue_search_area: str = ""
+    updated_at: Optional[int] = None
 
     class Config:
         from_attributes = True
@@ -43,7 +45,6 @@ class PlannedMealDto(BaseModel):
     estimated_carbs_grams: Optional[float] = None
     estimated_fat_grams: Optional[float] = None
     rationale: str = ""
-    source_url: Optional[str] = None
     is_completed: bool = False
     adjustment_feedback: Optional[str] = None
 
@@ -79,9 +80,6 @@ class PlannedMealCompletionRequest(BaseModel):
     is_completed: bool
     adjustment_feedback: Optional[str] = None
 
-class PlannedMealSourceRequest(BaseModel):
-    source_url: Optional[str] = None
-
 class MealCustomizeRequest(BaseModel):
     title: str
     description: str
@@ -97,7 +95,6 @@ class MealCustomizeRequest(BaseModel):
     estimated_fat_grams: Optional[float] = None
     rationale: str = ""
     adjustment_feedback: Optional[str] = None
-    source_url: Optional[str] = None
 
 class GroceryItemCreate(BaseModel):
     name: str
@@ -120,6 +117,7 @@ class MealLogCreate(BaseModel):
     title: str
     description: str = ""
     source: str = "COOKED"
+    meal_type: Optional[str] = None
     restaurant_name: Optional[str] = None
     timestamp: Optional[int] = None
     ingredients: List[str] = Field(default_factory=list)
@@ -171,6 +169,7 @@ class AllergyDto(AllergyCreate):
 
 class PlanGenerationRequest(BaseModel):
     force_regenerate: bool = False
+    week_start_date: Optional[int] = None
 
 class MealFeedbackRequest(BaseModel):
     feedback: str
@@ -186,3 +185,84 @@ class AllergyCorrelationEvent(BaseModel):
 
 class AllergyAnalysisRequest(BaseModel):
     events: List[AllergyCorrelationEvent] = Field(default_factory=list)
+
+class PantryItemCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    quantity: str = Field(default="", max_length=100)
+    category: str = Field(default="Pantry", max_length=100)
+    notes: str = Field(default="", max_length=1000)
+
+class PantryItemUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    quantity: Optional[str] = Field(default=None, max_length=100)
+    category: Optional[str] = Field(default=None, max_length=100)
+    notes: Optional[str] = Field(default=None, max_length=1000)
+
+class PantryItemDto(PantryItemCreate):
+    id: int
+    created_at: int
+
+    class Config:
+        from_attributes = True
+
+class RecipeSuggestionRequest(BaseModel):
+    count: int = Field(default=5, ge=1, le=10)
+    max_additional_ingredients: int = Field(default=5, ge=0, le=20)
+    meal_type: Optional[str] = None
+
+class RecipeIngredientDto(BaseModel):
+    name: str
+    quantity: str = ""
+
+class RecipeSuggestionDto(BaseModel):
+    title: str
+    description: str = ""
+    meal_type: str = "OTHER"
+    prep_time_minutes: Optional[int] = None
+    cook_time_minutes: Optional[int] = None
+    servings: int = 1
+    ingredients_available: List[RecipeIngredientDto] = Field(default_factory=list)
+    ingredients_to_get: List[RecipeIngredientDto] = Field(default_factory=list)
+    instructions: List[str] = Field(default_factory=list)
+    rationale: str = ""
+
+class RecipeSuggestionResponse(BaseModel):
+    recipes: List[RecipeSuggestionDto] = Field(default_factory=list)
+
+class EatingOutRequest(BaseModel):
+    limit: int = Field(default=5, ge=1, le=10)
+
+class EatingOutVenueDto(BaseModel):
+    place_id: str
+    name: str
+    address: str = ""
+    venue_type: str = ""
+    google_maps_url: str = ""
+    website_url: str = ""
+    price_level: Optional[str] = None
+    order_idea: str
+    rationale: str = ""
+    order_idea_notice: str = "Suggested idea only; menu availability and prices are not verified."
+
+class EatingOutResponse(BaseModel):
+    search_area: str
+    venues: List[EatingOutVenueDto] = Field(default_factory=list)
+
+class EatingOutRequest(BaseModel):
+    limit: int = Field(default=5, ge=1, le=10)
+
+class EatingOutVenueDto(BaseModel):
+    place_id: str
+    name: str
+    address: str = ""
+    venue_type: str = ""
+    google_maps_url: str = ""
+    website_url: str = ""
+    price_level: Optional[str] = None
+    order_idea: str
+    rationale: str = ""
+    order_idea_notice: str = "Suggested idea only; menu availability and prices are not verified."
+
+class EatingOutResponse(BaseModel):
+    search_area: str
+    venues: List[EatingOutVenueDto] = Field(default_factory=list)

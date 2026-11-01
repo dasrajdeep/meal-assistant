@@ -115,22 +115,33 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                         val apiService = com.fiber.mymeals.data.remote.BackendApiService()
                         apiService.verifyToken(idToken)
 
-                        // If user has local preferences, push them; otherwise fetch from remote
+                        // Sync preferences: merge non-blank values rather than overwriting
                         val remotePrefs = apiService.fetchPreferences(idToken)
-                        if (remotePrefs != null && updatedProfile.nativeCuisine.isBlank() && remotePrefs.nativeCuisine.isNotBlank()) {
-                            // Adopt remote preferences
-                            val mergedProfile = updatedProfile.copy(
-                                primaryGoal = remotePrefs.primaryGoal,
-                                nativeCuisine = remotePrefs.nativeCuisine,
-                                stapleFoods = remotePrefs.stapleFoods,
-                                breakfastPreferences = remotePrefs.breakfastPreferences,
-                                typicalIngredients = remotePrefs.typicalIngredients,
-                                preferredRecipeSources = remotePrefs.preferredRecipeSources,
-                                customNotes = remotePrefs.customNotes,
-                                dailyCalorieTarget = remotePrefs.dailyCalories
-                            )
-                            db.profileDao().saveProfile(mergedProfile)
+                        if (remotePrefs != null) {
+                            val remoteTimestamp = remotePrefs.updatedAt ?: 0L
+                            val localTimestamp = updatedProfile.updatedAt
+
+                            if (remoteTimestamp >= localTimestamp) {
+                                // Remote database has newer or equal timestamp: update local cache
+                                val syncedProfile = updatedProfile.copy(
+                                    primaryGoal = remotePrefs.primaryGoal,
+                                    nativeCuisine = remotePrefs.nativeCuisine,
+                                    stapleFoods = remotePrefs.stapleFoods,
+                                    breakfastPreferences = remotePrefs.breakfastPreferences,
+                                    typicalIngredients = remotePrefs.typicalIngredients,
+                                    preferredRecipeSources = remotePrefs.preferredRecipeSources,
+                                    customNotes = remotePrefs.customNotes,
+                                    dailyCalorieTarget = remotePrefs.dailyCalories,
+                                    venueSearchArea = remotePrefs.venueSearchArea,
+                                    updatedAt = remoteTimestamp
+                                )
+                                db.profileDao().saveProfile(syncedProfile)
+                            } else {
+                                // Local cache has newer offline modifications: commit to remote database
+                                apiService.syncPreferences(idToken, updatedProfile)
+                            }
                         } else {
+                            db.profileDao().saveProfile(updatedProfile)
                             apiService.syncPreferences(idToken, updatedProfile)
                         }
 
@@ -176,7 +187,6 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                                         estimatedCarbsGrams = meal.estimatedCarbsGrams,
                                         estimatedFatGrams = meal.estimatedFatGrams,
                                         rationale = meal.rationale,
-                                        sourceUrl = meal.sourceUrl,
                                         isCompleted = meal.isCompleted,
                                         adjustmentFeedback = meal.adjustmentFeedback
                                     )
@@ -237,20 +247,28 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 val apiService = com.fiber.mymeals.data.remote.BackendApiService()
                 val repo = MealRepository(db)
 
-                // Check if remote preferences exist and are newer
                 val remotePrefs = apiService.fetchPreferences(token)
-                if (remotePrefs != null && currentProfile.nativeCuisine.isBlank() && remotePrefs.nativeCuisine.isNotBlank()) {
-                    val updated = currentProfile.copy(
-                        primaryGoal = remotePrefs.primaryGoal,
-                        nativeCuisine = remotePrefs.nativeCuisine,
-                        stapleFoods = remotePrefs.stapleFoods,
-                        breakfastPreferences = remotePrefs.breakfastPreferences,
-                        typicalIngredients = remotePrefs.typicalIngredients,
-                        preferredRecipeSources = remotePrefs.preferredRecipeSources,
-                        customNotes = remotePrefs.customNotes,
-                        dailyCalorieTarget = remotePrefs.dailyCalories
-                    )
-                    db.profileDao().saveProfile(updated)
+                if (remotePrefs != null) {
+                    val remoteTimestamp = remotePrefs.updatedAt ?: 0L
+                    val localTimestamp = currentProfile.updatedAt
+
+                    if (remoteTimestamp >= localTimestamp) {
+                        val synced = currentProfile.copy(
+                            primaryGoal = remotePrefs.primaryGoal,
+                            nativeCuisine = remotePrefs.nativeCuisine,
+                            stapleFoods = remotePrefs.stapleFoods,
+                            breakfastPreferences = remotePrefs.breakfastPreferences,
+                            typicalIngredients = remotePrefs.typicalIngredients,
+                            preferredRecipeSources = remotePrefs.preferredRecipeSources,
+                            customNotes = remotePrefs.customNotes,
+                            dailyCalorieTarget = remotePrefs.dailyCalories,
+                            venueSearchArea = remotePrefs.venueSearchArea,
+                            updatedAt = remoteTimestamp
+                        )
+                        db.profileDao().saveProfile(synced)
+                    } else {
+                        apiService.syncPreferences(token, currentProfile)
+                    }
                 } else {
                     apiService.syncPreferences(token, currentProfile)
                 }
@@ -293,7 +311,6 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                                 estimatedCarbsGrams = meal.estimatedCarbsGrams,
                                 estimatedFatGrams = meal.estimatedFatGrams,
                                 rationale = meal.rationale,
-                                sourceUrl = meal.sourceUrl,
                                 isCompleted = meal.isCompleted,
                                 adjustmentFeedback = meal.adjustmentFeedback
                             )

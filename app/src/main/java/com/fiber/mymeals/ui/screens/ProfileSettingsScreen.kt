@@ -33,6 +33,10 @@ fun ProfileSettingsScreen(
     val profile by mealHealthViewModel.profile.collectAsState()
     val context = LocalContext.current
 
+    LaunchedEffect(Unit) {
+        mealHealthViewModel.refresh()
+    }
+
     var selectedGoal by remember { mutableStateOf(profile?.primaryGoal ?: "Low Sugar Diet") }
     var nativeCuisine by remember { mutableStateOf(profile?.nativeCuisine ?: "") }
     var stapleFoods by remember { mutableStateOf(profile?.stapleFoods ?: "") }
@@ -41,6 +45,7 @@ fun ProfileSettingsScreen(
     var preferredRecipeSources by remember { mutableStateOf(profile?.preferredRecipeSources ?: "") }
     var customNotes by remember { mutableStateOf(profile?.customNotes ?: "") }
     var dailyCalories by remember { mutableStateOf(profile?.dailyCalorieTarget?.toString() ?: "2200") }
+    var venueSearchArea by remember { mutableStateOf(profile?.venueSearchArea ?: "") }
 
     LaunchedEffect(profile) {
         profile?.let {
@@ -52,6 +57,7 @@ fun ProfileSettingsScreen(
             preferredRecipeSources = it.preferredRecipeSources
             customNotes = it.customNotes
             dailyCalories = it.dailyCalorieTarget?.toString() ?: "2200"
+            venueSearchArea = it.venueSearchArea
         }
     }
 
@@ -145,51 +151,89 @@ fun ProfileSettingsScreen(
                 }
             }
 
-            // Backend account sync
+            // Developer / Backend Debug Server Settings Card
             item {
+                var debugUrlInput by remember {
+                    mutableStateOf(com.fiber.mymeals.data.remote.BackendApiService.customDebugUrl ?: "")
+                }
+                var debugUrlSavedMessage by remember { mutableStateOf<String?>(null) }
+
                 Card(
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Default.Sync,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary
+                                tint = MaterialTheme.colorScheme.primary
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Account Sync",
+                                text = "Backend Debug Server URL",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Sync your meal plan and preferences with your MyMeals account.",
+                            text = "Connects directly across your local Wi-Fi network to your host computer (http://10.0.0.5:8001).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        authState.lastSyncMessage?.let { msg ->
-                            Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = debugUrlInput,
+                            onValueChange = {
+                                debugUrlInput = it
+                                debugUrlSavedMessage = null
+                            },
+                            label = { Text("Server URL") },
+                            placeholder = { Text("http://10.0.0.5:8001") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        debugUrlSavedMessage?.let { msg ->
+                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = msg,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Medium
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = { authViewModel.syncNow() },
-                            enabled = !authState.isSyncing && authState.isSignedIn,
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(imageVector = Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Sync Now")
+                            Button(
+                                onClick = {
+                                    com.fiber.mymeals.data.remote.BackendApiService.setDebugBaseUrl(debugUrlInput)
+                                    debugUrlSavedMessage = if (debugUrlInput.isNotBlank()) "Set server URL: $debugUrlInput" else "Using http://10.0.0.5:8001"
+                                    authViewModel.syncNow()
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Apply")
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    debugUrlInput = "http://10.0.0.5:8001"
+                                    com.fiber.mymeals.data.remote.BackendApiService.setDebugBaseUrl(debugUrlInput)
+                                    debugUrlSavedMessage = "Reset to http://10.0.0.5:8001"
+                                    authViewModel.syncNow()
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Reset")
+                            }
                         }
                     }
                 }
@@ -251,15 +295,6 @@ fun ProfileSettingsScreen(
 
                         Spacer(modifier = Modifier.height(10.dp))
                         OutlinedTextField(
-                            value = breakfastPreferences,
-                            onValueChange = { breakfastPreferences = it },
-                            label = { Text("Breakfast Preferences") },
-                            placeholder = { Text("e.g. Savory & warm, Smoothies, Eggs & Greens, Light coffee & nuts") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
                             value = typicalIngredients,
                             onValueChange = { typicalIngredients = it },
                             label = { Text("Typical Ingredients & Seasonings") },
@@ -268,24 +303,14 @@ fun ProfileSettingsScreen(
                         )
 
                         Spacer(modifier = Modifier.height(14.dp))
-                        Text(
-                            text = "Preferred Recipe Sources",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "When generating meal recipes, OpenAI will draw culinary inspiration, cooking styles, and techniques from these websites/sources.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        Spacer(modifier = Modifier.height(6.dp))
                         OutlinedTextField(
-                            value = preferredRecipeSources,
-                            onValueChange = { preferredRecipeSources = it },
-                            label = { Text("Preferred Recipe Websites / Sources") },
-                            placeholder = { Text("e.g. allrecipes.com, seriouseats.com, nytcooking.com, minimalistbaker.com") },
-                            modifier = Modifier.fillMaxWidth()
+                            value = venueSearchArea,
+                            onValueChange = { venueSearchArea = it },
+                            label = { Text("Eating-out search area") },
+                            placeholder = { Text("City or ZIP code") },
+                            supportingText = { Text("Used to find nearby restaurant alternatives; device location is not accessed.") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
                         )
 
                         Spacer(modifier = Modifier.height(14.dp))
@@ -318,7 +343,8 @@ fun ProfileSettingsScreen(
                                     typicalIngredients = typicalIngredients.trim(),
                                     preferredRecipeSources = preferredRecipeSources.trim(),
                                     customNotes = customNotes.trim(),
-                                    dailyCalories = dailyCalories.toIntOrNull()
+                                    dailyCalories = dailyCalories.toIntOrNull(),
+                                    venueSearchArea = venueSearchArea
                                 )
                             },
                             modifier = Modifier.fillMaxWidth()

@@ -47,7 +47,6 @@ data class PlannedMeal(
     val estimatedCarbsGrams: Float? = null,
     val estimatedFatGrams: Float? = null,
     val rationale: String = "",
-    val sourceUrl: String? = null,
     val isCompleted: Boolean = false,
     val adjustmentFeedback: String? = null,
     val completedTimestamp: Long? = null
@@ -126,7 +125,9 @@ data class UserProfile(
     val typicalIngredients: String = "", // e.g. Olive oil, Garlic, Ginger, Turmeric, Ghee, Avocado, Black beans
     val preferredRecipeSources: String = "", // e.g. allrecipes.com, seriousEats.com, nytcooking.com, minimalistbaker.com
     val customNotes: String = "",
-    val dailyCalorieTarget: Int? = 2200
+    val dailyCalorieTarget: Int? = 2200,
+    val venueSearchArea: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 class Converters {
