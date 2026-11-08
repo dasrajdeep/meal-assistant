@@ -24,7 +24,7 @@ import com.fiber.mymeals.ui.screens.HealthTrackerScreen
 import com.fiber.mymeals.ui.screens.LogMealScreen
 import com.fiber.mymeals.ui.screens.ProfileSettingsScreen
 import com.fiber.mymeals.ui.screens.PantryScreen
-import com.fiber.mymeals.ui.screens.WeeklyPlanScreen
+import com.fiber.mymeals.ui.screens.MealIdeaScreen
 import com.fiber.mymeals.ui.theme.MyMealsTheme
 import com.fiber.mymeals.ui.viewmodel.AuthViewModel
 import com.fiber.mymeals.ui.viewmodel.MealHealthViewModel
@@ -32,12 +32,12 @@ import com.fiber.mymeals.ui.viewmodel.PlanViewModel
 import com.fiber.mymeals.ui.viewmodel.PantryViewModel
 
 enum class NavDestination(val label: String, val icon: ImageVector) {
-    WEEKLY_PLAN("Plan", Icons.Default.DateRange),
+    WEEKLY_PLAN("Ideas", Icons.Default.DateRange),
     GROCERY("Grocery", Icons.Default.ShoppingCart),
     PANTRY("Pantry", Icons.Default.Inventory2),
     LOG_MEAL("Meals", Icons.Default.RestaurantMenu),
     HEALTH("Health", Icons.Default.Favorite),
-    PROFILE("Profile", Icons.Default.Person)
+    PROFILE("Persona", Icons.Default.Person)
 }
 
 class MainActivity : ComponentActivity() {
@@ -58,10 +58,16 @@ class MainActivity : ComponentActivity() {
         setContent {
             MyMealsTheme {
                 val authState by authViewModel.authState.collectAsState()
+                val purchaseRevision by planViewModel.purchaseRevision.collectAsState()
                 var currentDestination by remember { mutableStateOf(NavDestination.WEEKLY_PLAN) }
                 var mealToTrackHealth by remember { mutableStateOf<MealRecord?>(null) }
 
+                LaunchedEffect(purchaseRevision) {
+                    if (purchaseRevision > 0) pantryViewModel.refresh()
+                }
+
                 LaunchedEffect(authState.idToken, authState.isSignedIn) {
+                    if (!authState.isSignedIn) mealHealthViewModel.clearPersona()
                     val token = if (authState.isSignedIn) authState.idToken else null
                     planViewModel.updateGoogleIdToken(token)
                     pantryViewModel.updateIdToken(if (authState.isSignedIn) authState.idToken else null)
@@ -92,15 +98,18 @@ class MainActivity : ComponentActivity() {
                     ) { innerPadding ->
                     when (currentDestination) {
                         NavDestination.WEEKLY_PLAN -> {
-                            WeeklyPlanScreen(
+                            MealIdeaScreen(
                                 viewModel = planViewModel,
-                                onNavigateToLogMeal = { currentDestination = NavDestination.LOG_MEAL },
+                                mealViewModel = mealHealthViewModel,
+                                onPantry = { currentDestination = NavDestination.PANTRY },
+                                onGroceries = { currentDestination = NavDestination.GROCERY },
                                 modifier = Modifier.padding(innerPadding)
                             )
                         }
                         NavDestination.GROCERY -> {
                             GroceryListScreen(
                                 viewModel = planViewModel,
+                                onMealsPlanned = { currentDestination = NavDestination.WEEKLY_PLAN },
                                 modifier = Modifier.padding(innerPadding)
                             )
                         }

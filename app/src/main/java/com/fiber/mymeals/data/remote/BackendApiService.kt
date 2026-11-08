@@ -11,6 +11,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -53,6 +55,8 @@ data class BackendPreferencesDto(
     val dailyCalories: Int? = 2200,
     @SerialName("venue_search_area")
     val venueSearchArea: String = "",
+    @SerialName("max_grocery_items")
+    val maxGroceryItems: Int? = null,
     @SerialName("updated_at")
     val updatedAt: Long? = null
 )
@@ -101,6 +105,15 @@ data class BackendGroceryDto(
 )
 
 @Serializable
+data class BackendInventoryBudgetDto(
+    @SerialName("excluded_count") val excludedCount: Int,
+    @SerialName("grocery_count") val groceryCount: Int,
+    @SerialName("total_count") val totalCount: Int,
+    val limit: Int?,
+    val remaining: Int?
+)
+
+@Serializable
 data class BackendWeeklyPlanDto(
     val id: Long? = null,
     @SerialName("week_start_date")
@@ -108,6 +121,7 @@ data class BackendWeeklyPlanDto(
     val summary: String = "",
     @SerialName("is_active")
     val isActive: Boolean = true,
+    val stage: String = "PLANNED",
     val meals: List<BackendMealDto> = emptyList(),
     val groceries: List<BackendGroceryDto> = emptyList()
 )
@@ -160,6 +174,9 @@ data class BackendPantryItemMutation(
     val category: String = "Pantry",
     val notes: String = ""
 )
+
+@Serializable
+data class BackendPantryCategoryMutation(val category: String)
 
 @Serializable
 data class BackendRecipeSuggestionRequest(
@@ -301,7 +318,85 @@ data class BackendHealthLogMutation(
 @Serializable
 data class BackendCreatedRecord(val id: Long)
 
-class BackendApiService(
+@Serializable
+data class MealIdeaRequest(@SerialName("meal_type") val mealType: String, val request: String? = null)
+
+@Serializable
+data class MealIdeaIngredient(val name: String, val quantity: String)
+
+@Serializable
+data class MealIdeaDto(
+    val title: String,
+    @SerialName("meal_type") val mealType: String,
+    val summary: String,
+    val ingredients: List<MealIdeaIngredient>,
+    val instructions: List<String>,
+    @SerialName("estimated_calories") val calories: Int,
+    @SerialName("estimated_sugar_grams") val sugar: Float,
+    @SerialName("estimated_protein_grams") val protein: Float,
+    @SerialName("estimated_carbs_grams") val carbs: Float,
+    @SerialName("estimated_fat_grams") val fat: Float,
+    val rationale: String
+)
+
+@Serializable
+data class PersonaSummary(
+    @SerialName("food_preferences") val foodPreferences: List<String>,
+    val routines: List<String>,
+    @SerialName("uncertain_hypotheses") val uncertainHypotheses: List<String>,
+    @SerialName("max_grocery_items") val maxGroceryItems: Int? = null,
+    @SerialName("venue_search_area") val venueSearchArea: String? = null
+)
+
+@Serializable
+data class PersonaDto(
+    val summary: PersonaSummary? = null,
+    val status: String,
+    val error: String? = null,
+    @SerialName("source_revision") val sourceRevision: Long,
+    @SerialName("generated_revision") val generatedRevision: Long? = null,
+    @SerialName("updated_at") val updatedAt: Long? = null,
+    @SerialName("effective_max_grocery_items") val effectiveMaxGroceryItems: Int? = null
+)
+
+@Serializable
+data class PersonaFeedback(val text: String)
+
+@Serializable
+data class ClearedGroceries(@SerialName("removed_ids") val removedIds: List<Long>)
+
+@Serializable
+data class GroceryQuantity(val quantity: String)
+
+@Serializable
+data class PurchaseRequest(
+    @SerialName("is_purchased") val isPurchased: Boolean,
+    @SerialName("final_quantity") val finalQuantity: String? = null,
+    @SerialName("pantry_item_id") val pantryItemId: Long? = null,
+    @SerialName("pantry_version") val pantryVersion: Long? = null,
+    @SerialName("purchase_quantity") val purchaseQuantity: String? = null
+)
+
+@Serializable
+data class PurchasePantryItem(val id: Long, val name: String, val quantity: String, val version: Long)
+
+@Serializable
+data class PurchaseConflict(
+    val code: String,
+    @SerialName("pantry_item") val pantryItem: PurchasePantryItem? = null,
+    @SerialName("purchase_quantity") val purchaseQuantity: String? = null,
+    val message: String? = null
+)
+
+@Serializable
+data class PurchaseError(val detail: PurchaseConflict)
+
+sealed interface PurchaseResult {
+    data class Success(val item: BackendGroceryDto) : PurchaseResult
+    data class Conflict(val detail: PurchaseConflict) : PurchaseResult
+}
+
+open class BackendApiService(
     private val configuredUrl: String = BuildConfig.BACKEND_BASE_URL
 ) {
     private val client = OkHttpClient.Builder()
@@ -329,6 +424,66 @@ class BackendApiService(
             }
             lastWorkingUrl = null
         }
+    }
+
+    private data class HttpResult(val code: Int, val body: String)
+
+    private suspend fun requestJson(idToken: String, path: String, method: String, payload: String? = null): HttpResult = withContext(Dispatchers.IO) {
+        tryAllUrls { url ->
+            val builder = Request.Builder().url("$url/api/$path").header("Authorization", "Bearer $idToken")
+            val requestBody = (payload ?: "").toRequestBody("application/json".toMediaType())
+            val request = when (method) {
+                "POST" -> builder.post(requestBody)
+                "PATCH" -> builder.patch(requestBody)
+                "DELETE" -> builder.delete()
+                else -> builder.get()
+            }.build()
+            client.newCall(request).execute().use { HttpResult(it.code, it.body?.string().orEmpty()) }
+        } ?: throw IllegalStateException("Could not reach the server. Check your connection.")
+    }
+
+    private fun requireSuccess(result: HttpResult): String {
+        if (result.code !in 200..299) {
+            val detail = runCatching { json.parseToJsonElement(result.body).jsonObject["detail"] }.getOrNull()
+            val message = runCatching { detail?.jsonPrimitive?.content }.getOrNull()
+                ?: runCatching { detail?.jsonObject?.get("message")?.jsonPrimitive?.content }.getOrNull()
+            throw IllegalStateException(message ?: "Server request failed (${result.code}).")
+        }
+        return result.body
+    }
+
+    suspend fun mealIdea(token: String, request: MealIdeaRequest): MealIdeaDto =
+        json.decodeFromString(requireSuccess(requestJson(token, "meal-ideas", "POST", json.encodeToString(request))))
+
+    suspend fun persona(token: String): PersonaDto =
+        json.decodeFromString(requireSuccess(requestJson(token, "user/persona", "GET")))
+
+    suspend fun fetchInventoryBudget(token: String): BackendInventoryBudgetDto =
+        json.decodeFromString(requireSuccess(requestJson(token, "inventory/budget", "GET")))
+
+    suspend fun personaFeedback(token: String, text: String): PersonaDto =
+        json.decodeFromString(requireSuccess(requestJson(token, "user/persona/feedback", "POST", json.encodeToString(PersonaFeedback(text)))))
+
+    suspend fun retryPersona(token: String): PersonaDto =
+        json.decodeFromString(requireSuccess(requestJson(token, "user/persona/retry", "POST", "{}")))
+
+    suspend fun purchaseGrocery(token: String, id: Long, request: PurchaseRequest): PurchaseResult {
+        val result = requestJson(token, "groceries/$id/purchase", "POST", json.encodeToString(request))
+        if (result.code == 409) {
+            return PurchaseResult.Conflict(json.decodeFromString<PurchaseError>(result.body).detail)
+        }
+        return PurchaseResult.Success(json.decodeFromString(requireSuccess(result)))
+    }
+
+    suspend fun deleteGrocery(token: String, id: Long) {
+        requireSuccess(requestJson(token, "groceries/$id", "DELETE"))
+    }
+
+    suspend fun clearCheckedGroceries(token: String): ClearedGroceries =
+        json.decodeFromString(requireSuccess(requestJson(token, "plans/current/groceries/checked", "DELETE")))
+
+    open suspend fun updateGroceryQuantity(token: String, id: Long, quantity: String) {
+        requireSuccess(requestJson(token, "groceries/$id", "PATCH", json.encodeToString(GroceryQuantity(quantity))))
     }
 
     private suspend fun <T> tryAllUrls(action: (baseUrl: String) -> T?): T? {
@@ -381,6 +536,7 @@ class BackendApiService(
             customNotes = profile.customNotes,
             dailyCalories = profile.dailyCalorieTarget,
             venueSearchArea = profile.venueSearchArea,
+            maxGroceryItems = profile.maxGroceryItems,
             updatedAt = profile.updatedAt
         )
         val body = json.encodeToString(payload).toRequestBody("application/json".toMediaType())
@@ -425,6 +581,9 @@ class BackendApiService(
             }
         }
     }
+
+    suspend fun updatePantryCategory(idToken: String, itemId: Long, category: String): BackendPantryItemDto =
+        json.decodeFromString(requireSuccess(requestJson(idToken, "pantry/$itemId", "PATCH", json.encodeToString(BackendPantryCategoryMutation(category)))))
 
     suspend fun deletePantryItem(idToken: String, itemId: Long): Boolean = withContext(Dispatchers.IO) {
         tryAllUrls { url ->
@@ -471,7 +630,7 @@ class BackendApiService(
         }
     }
 
-    suspend fun fetchCurrentPlan(idToken: String): BackendWeeklyPlanDto? = withContext(Dispatchers.IO) {
+    open suspend fun fetchCurrentPlan(idToken: String): BackendWeeklyPlanDto? = withContext(Dispatchers.IO) {
         tryAllUrls { url ->
             val req = Request.Builder()
                 .url("$url/api/plans/current")
@@ -505,6 +664,40 @@ class BackendApiService(
                 json.decodeFromString<BackendWeeklyPlanDto>(str)
             }
         }
+    }
+
+    suspend fun planMealsFromGroceries(idToken: String): BackendWeeklyPlanDto = withContext(Dispatchers.IO) {
+        var failure: String? = null
+        val plan = tryAllUrls { url ->
+            val req = Request.Builder()
+                .url("$url/api/plans/current/plan-meals")
+                .header("Authorization", "Bearer $idToken")
+                .post(ByteArray(0).toRequestBody(null))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string()
+                if (!resp.isSuccessful) {
+                    failure = text?.let {
+                        runCatching { json.parseToJsonElement(it).jsonObject["detail"]?.jsonPrimitive?.content }.getOrNull()
+                    }
+                    return@use null
+                }
+                text?.let { json.decodeFromString<BackendWeeklyPlanDto>(it) }
+            }
+        }
+        plan ?: throw IllegalStateException(failure ?: "Could not plan meals. Check your connection and try again.")
+    }
+
+    suspend fun removeCurrentGrocery(idToken: String, item: BackendGroceryMutation): Boolean = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(item).toRequestBody("application/json".toMediaType())
+        tryAllUrls { url ->
+            val req = Request.Builder()
+                .url("$url/api/plans/current/groceries/remove")
+                .header("Authorization", "Bearer $idToken")
+                .post(body)
+                .build()
+            client.newCall(req).execute().use { if (it.isSuccessful) true else null }
+        } ?: false
     }
 
     suspend fun findEatingOutAlternatives(
@@ -581,6 +774,21 @@ class BackendApiService(
                 .url("$url/api/allergies/analyze")
                 .header("Authorization", "Bearer $idToken")
                 .post(body)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val responseBody = resp.body?.string() ?: return@use null
+                json.decodeFromString<List<BackendAllergyDto>>(responseBody)
+            }
+        }
+    }
+
+    suspend fun fetchAllergies(idToken: String): List<BackendAllergyDto>? = withContext(Dispatchers.IO) {
+        tryAllUrls { url ->
+            val req = Request.Builder()
+                .url("$url/api/allergies")
+                .header("Authorization", "Bearer $idToken")
+                .get()
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
@@ -731,6 +939,7 @@ class BackendApiService(
             weekStartDate = plan.weekStartDate,
             summary = plan.summary,
             isActive = plan.isActive,
+            stage = plan.stage,
             meals = meals.map {
                 BackendMealDto(
                     dayOfWeek = it.dayOfWeek,

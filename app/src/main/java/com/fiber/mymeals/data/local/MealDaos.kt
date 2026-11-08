@@ -9,10 +9,16 @@ interface WeeklyPlanDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlan(plan: WeeklyPlan): Long
 
+    @Update
+    suspend fun updatePlan(plan: WeeklyPlan)
+
     @Query("SELECT * FROM weekly_plans WHERE isActive = 1 ORDER BY weekStartDate DESC LIMIT 1")
     fun getActivePlan(): Flow<WeeklyPlan?>
 
-    @Query("SELECT * FROM weekly_plans WHERE weekStartDate = :startDate LIMIT 1")
+    @Query("SELECT * FROM weekly_plans WHERE isActive = 1 ORDER BY weekStartDate DESC LIMIT 1")
+    suspend fun getActivePlanSync(): WeeklyPlan?
+
+    @Query("SELECT * FROM weekly_plans WHERE weekStartDate = :startDate ORDER BY isActive DESC, id DESC LIMIT 1")
     suspend fun getPlanForStartDate(startDate: Long): WeeklyPlan?
 
     @Query("UPDATE weekly_plans SET isActive = 0 WHERE id != :activeId")
@@ -63,14 +69,23 @@ interface GroceryDao {
     @Query("SELECT * FROM grocery_items WHERE weeklyPlanId = :planId ORDER BY category ASC, name ASC")
     suspend fun getItemsForPlanSync(planId: Long): List<GroceryItem>
 
+    @Query("SELECT * FROM grocery_items WHERE weeklyPlanId = :planId AND serverId = :serverId LIMIT 1")
+    suspend fun getItemByServerId(planId: Long, serverId: Long): GroceryItem?
+
     @Query("UPDATE grocery_items SET isPurchased = :isPurchased WHERE id = :itemId")
     suspend fun updateItemPurchased(itemId: Long, isPurchased: Boolean)
+
+    @Query("UPDATE grocery_items SET quantity = :quantity WHERE id = :itemId")
+    suspend fun updateItemQuantity(itemId: Long, quantity: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSingleItem(item: GroceryItem): Long
 
     @Delete
     suspend fun deleteItem(item: GroceryItem)
+
+    @Query("DELETE FROM grocery_items WHERE weeklyPlanId = :planId AND serverId IN (:serverIds)")
+    suspend fun deleteItemsByServerIds(planId: Long, serverIds: List<Long>)
 
     @Query("DELETE FROM grocery_items WHERE weeklyPlanId = :planId")
     suspend fun clearItemsForPlan(planId: Long)

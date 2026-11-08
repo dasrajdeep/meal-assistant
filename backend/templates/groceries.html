@@ -4,58 +4,115 @@
 
 {% block content %}
 <div class="max-w-3xl mx-auto">
-    <div class="flex items-center justify-between mb-8">
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-6">
         <div>
             <h1 class="text-3xl font-extrabold text-gray-900 tracking-tight">Weekly Grocery List</h1>
-            <p class="text-sm text-gray-500 mt-1">Consolidated ingredients for all 7 days of meals &bull; {{ groceries|length }} items</p>
+            <p class="text-sm text-gray-500 mt-1">
+                Your shopping list.
+                {% if inventory_budget %}
+                &bull; <span id="item-count">{{ inventory_budget.grocery_count }}</span> counted groceries{% if inventory_budget.limit is not none %} (limit {{ inventory_budget.limit }}){% endif %}
+                {% if inventory_budget.excluded_count %}&bull; {{ inventory_budget.excluded_count }} exempt-category items{% endif %}
+                {% else %}
+                &bull; <span id="item-count">{{ groceries | selectattr('is_purchased', 'equalto', false) | list | length }}</span> unchecked groceries
+                {% endif %}
+            </p>
+            {% if inventory_budget and inventory_budget.limit is not none %}
+            {% if inventory_budget.grocery_count > inventory_budget.limit %}
+            <p class="text-xs text-amber-700 mt-1">Your unchecked groceries are over your limit of {{ inventory_budget.limit }} items. Remove items to stay within budget.</p>
+            {% else %}
+            <p class="text-xs text-gray-500 mt-1">{{ inventory_budget.remaining }} grocery slot{% if inventory_budget.remaining != 1 %}s{% endif %} remaining.</p>
+            {% endif %}
+            {% endif %}
+            {% if plan %}<p id="list-age" data-week-start="{{ plan.week_start_date }}" class="text-xs text-gray-500 mt-1"></p>{% endif %}
         </div>
-        <button onclick="window.print()" class="px-4 py-2 bg-white border border-gray-300 text-gray-700 hover:bg-gray-50 rounded-lg text-sm font-semibold transition shadow-sm">
-            🖨️ Print List
-        </button>
+        <div class="flex flex-wrap gap-3">
+            <button onclick="window.print()" class="px-4 py-2 bg-white border border-gray-300 text-gray-700 hover:bg-gray-50 rounded-lg text-sm font-semibold transition shadow-sm">
+                🖨️ Print List
+            </button>
+            <button type="button" onclick="generateGroceryList()" class="generate-list-button px-4 py-2 bg-white border border-emerald-200 text-emerald-700 hover:bg-emerald-50 rounded-lg text-sm font-semibold transition shadow-sm disabled:opacity-60 disabled:cursor-wait">
+                {% if plan %}Regenerate list{% else %}Generate grocery list{% endif %}
+            </button>
+        </div>
     </div>
+    <p id="plan-meals-status" class="hidden mb-4 text-sm" role="status" aria-live="polite"></p>
 
-    {% if not groceries %}
+    {% if not groceries and not plan %}
     <div class="bg-white rounded-2xl border border-gray-200 p-12 text-center">
         <span class="text-4xl block mb-3">🛒</span>
         <h3 class="text-lg font-bold text-gray-900 mb-1">No Grocery Items</h3>
-        <p class="text-sm text-gray-500 mb-6">Generate a 7-day meal plan to populate your shopping list automatically.</p>
-        <a href="/dashboard" class="px-5 py-2.5 bg-emerald-600 text-white font-bold rounded-lg text-sm shadow-sm hover:bg-emerald-700 transition">
-            View Weekly Plan
-        </a>
+        <p class="text-sm text-gray-500 mb-6">Generate a grocery list from your food persona.</p>
+        <button type="button" onclick="generateGroceryList()" class="generate-list-button px-5 py-2.5 bg-emerald-600 text-white font-bold rounded-lg text-sm shadow-sm hover:bg-emerald-700 transition disabled:opacity-60 disabled:cursor-wait">
+            Generate grocery list
+        </button>
     </div>
     {% else %}
+    {% if not groceries %}
+    <p class="mb-4 text-sm text-gray-500">This list is empty. Add an item or generate a new list.</p>
+    {% endif %}
     <form id="add-grocery-form" class="mb-6 flex flex-col sm:flex-row gap-3" onsubmit="addGrocery(event)">
         <input id="grocery-name" required maxlength="255" placeholder="Add an item" class="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none">
         <input id="grocery-quantity" maxlength="100" placeholder="Quantity" class="w-full sm:w-36 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none">
         <select id="grocery-category" class="w-full sm:w-48 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none">
-            <option>Produce</option><option>Meats &amp; Proteins</option><option>Dairy &amp; Substitutes</option><option selected>Pantry</option><option>Snacks/Other</option>
+            <option>Produce</option><option>Meats &amp; Proteins</option><option>Dairy &amp; Substitutes</option><option selected>Pantry</option><option>Spices</option><option>Staples</option><option>Oils &amp; Fats</option><option>Snacks/Other</option>
         </select>
         <button class="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700" type="submit">Add item</button>
     </form>
     <p id="grocery-status" class="hidden mb-4 text-sm" role="status" aria-live="polite"></p>
     <div class="space-y-6">
-        {% set categories = groceries | map(attribute='category') | unique | list %}
+        {% set unpurchased = groceries | selectattr('is_purchased', 'equalto', false) | list %}
+        {% set purchased = groceries | selectattr('is_purchased', 'equalto', true) | list %}
+        {% set categories = unpurchased | map(attribute='category') | unique | list %}
+
         {% for cat in categories %}
         <div class="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
             <div class="bg-emerald-50 px-6 py-3 border-b border-emerald-100 flex items-center justify-between">
                 <h3 class="font-bold text-emerald-800 text-sm uppercase tracking-wider">{{ cat }}</h3>
                 <span class="text-xs text-emerald-600 font-semibold">
-                    {{ (groceries | selectattr('category', 'equalto', cat) | list)|length }} items
+                    {{ (unpurchased | selectattr('category', 'equalto', cat) | list)|length }} items
                 </span>
             </div>
             <ul class="divide-y divide-gray-100 px-6">
-                {% for item in groceries | selectattr('category', 'equalto', cat) %}
-                <li class="py-3 flex items-center justify-between">
+                {% for item in unpurchased | selectattr('category', 'equalto', cat) %}
+                <li class="py-3 flex items-center justify-between gap-3">
                     <label class="flex items-center space-x-3 cursor-pointer">
-                        <input type="checkbox" data-name="{{ item.name }}" data-category="{{ item.category }}" {% if item.is_purchased %}checked{% endif %} class="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" onchange="toggleGrocery(this)">
-                        <span class="item-name text-sm font-medium text-gray-800 {% if item.is_purchased %}line-through text-gray-400{% endif %}">{{ item.name }}</span>
+                        <input type="checkbox" data-id="{{ item.id }}" {% if item.is_purchased %}checked{% endif %} class="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" onchange="toggleGrocery(this)">
+                        <span class="item-name text-sm font-medium text-gray-800">{{ item.name }}</span>
                     </label>
-                    <span class="text-xs text-gray-500 font-medium">{{ item.quantity }}</span>
+                    <div class="flex items-center gap-2">
+                        <input value="{{ item.quantity }}" maxlength="100" aria-label="Quantity for {{ item.name }}" onchange="updateQuantity({{ item.id }}, this)" class="w-28 rounded border border-transparent hover:border-gray-300 px-2 py-1 text-xs text-gray-600 text-right focus:border-emerald-600 focus:outline-none">
+                        <button type="button" aria-label="Remove {{ item.name }}" onclick="removeGrocery({{ item.id }})" class="text-gray-400 hover:text-red-600 text-lg leading-none">&times;</button>
+                    </div>
                 </li>
                 {% endfor %}
             </ul>
         </div>
         {% endfor %}
+
+        {% if purchased|length > 0 %}
+        <div class="bg-gray-50 rounded-2xl border border-gray-200 shadow-sm overflow-hidden opacity-75">
+            <div class="bg-gray-100 px-6 py-3 border-b border-gray-200 flex items-center justify-between">
+                <h3 class="font-bold text-gray-700 text-sm uppercase tracking-wider">Checked Off</h3>
+                <div class="flex items-center gap-3">
+                    <span class="text-xs text-gray-500 font-semibold">{{ purchased|length }} items</span>
+                    <button id="clear-checked" type="button" onclick="clearCheckedGroceries()" class="rounded border border-gray-300 px-2 py-1 text-xs font-semibold text-gray-700 hover:bg-white disabled:opacity-60">Clear checked</button>
+                </div>
+            </div>
+            <ul class="divide-y divide-gray-200 px-6">
+                {% for item in purchased %}
+                <li class="py-3 flex items-center justify-between gap-3">
+                    <label class="flex items-center space-x-3 cursor-pointer">
+                        <input type="checkbox" data-id="{{ item.id }}" checked class="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" onchange="toggleGrocery(this)">
+                        <span class="item-name text-sm font-medium text-gray-500 line-through">{{ item.name }}</span>
+                    </label>
+                    <div class="flex items-center gap-2">
+                        <input value="{{ item.quantity }}" maxlength="100" aria-label="Quantity for {{ item.name }}" onchange="updateQuantity({{ item.id }}, this)" class="w-28 rounded border border-transparent hover:border-gray-300 px-2 py-1 text-xs text-gray-500 text-right focus:border-emerald-600 focus:outline-none">
+                        <button type="button" aria-label="Remove {{ item.name }}" onclick="removeGrocery({{ item.id }})" class="text-gray-400 hover:text-red-600 text-lg leading-none">&times;</button>
+                    </div>
+                </li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
     </div>
     {% endif %}
 </div>
@@ -63,20 +120,114 @@
 
 {% block scripts %}
 <script>
+    const listAge = document.getElementById('list-age');
+    if (listAge) {
+        const start = Number(listAge.dataset.weekStart);
+        if (Number.isFinite(start) && start > 0) {
+            const date = new Date(start);
+            listAge.textContent = `List week: ${date.toLocaleDateString()}${Date.now() - start >= 7 * 86400000 ? ' | Older list; regenerate when needed.' : ''}`;
+        }
+    }
+    // Local Saturday 00:00 of the current week, matching how the Android app defines a week.
+    function localWeekStartMillis() {
+        const now = new Date();
+        const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        start.setDate(start.getDate() - ((start.getDay() + 1) % 7));
+        return start.getTime();
+    }
+
+    async function generateGroceryList() {
+        {% if plan %}
+        if (!confirm('Regenerate the grocery list? The current list will be replaced.')) return;
+        {% endif %}
+        const buttons = document.querySelectorAll('.generate-list-button');
+        const status = document.getElementById('plan-meals-status');
+        buttons.forEach(button => { button.disabled = true; });
+        status.classList.remove('hidden', 'text-red-600');
+        status.classList.add('text-gray-600');
+        status.textContent = 'Building your grocery list from your food persona.';
+        try {
+            const response = await fetch('/api/plans/generate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ force_regenerate: true, week_start_date: localWeekStartMillis() })
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.detail || 'Could not build the grocery list.');
+            window.location.reload();
+        } catch (error) {
+            buttons.forEach(button => { button.disabled = false; });
+            status.classList.remove('text-gray-600');
+            status.classList.add('text-red-600');
+            status.textContent = error.message;
+        }
+    }
+    async function clearCheckedGroceries() {
+        if (!confirm('Remove checked items from this grocery list? Your pantry will not change.')) return;
+        const button = document.getElementById('clear-checked');
+        button.disabled = true;
+        try {
+            const response = await fetch('/api/plans/current/groceries/checked', { method: 'DELETE' });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not clear checked items.');
+            location.reload();
+        } catch (error) {
+            button.disabled = false;
+            alert(error.message);
+        }
+    }
+
+    async function removeGrocery(itemId) {
+        try {
+            const response = await fetch(`/api/groceries/${itemId}`, { method: 'DELETE' });
+            if (!response.ok) throw new Error('Could not remove this item.');
+            location.reload();
+        } catch (error) { alert(error.message); }
+    }
+
+    async function updateQuantity(itemId, input) {
+        const checkbox = input.closest('li').querySelector('input[type="checkbox"]');
+        checkbox.disabled = true;
+        input.disabled = true;
+        try {
+            const response = await fetch(`/api/groceries/${itemId}`, {
+                method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ quantity: input.value })
+            });
+            if (!response.ok) throw new Error('Could not update the quantity.');
+            input.defaultValue = input.value;
+        } catch (error) { input.value = input.defaultValue; alert(error.message); }
+        finally { input.disabled = false; checkbox.disabled = false; }
+    }
+
     async function toggleGrocery(checkbox) {
-        const textSpan = checkbox.parentElement.querySelector('.item-name');
+        const desired = checkbox.checked;
         checkbox.disabled = true;
         try {
-            const response = await fetch('/api/plans/current/groceries', {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: checkbox.dataset.name, category: checkbox.dataset.category, is_purchased: checkbox.checked })
-            });
-            if (!response.ok) throw new Error('Could not update grocery item.');
-            textSpan.classList.toggle('line-through', checkbox.checked);
-            textSpan.classList.toggle('text-gray-400', checkbox.checked);
+            let payload = { is_purchased: desired };
+            while (true) {
+                const response = await fetch(`/api/groceries/${checkbox.dataset.id}/purchase`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+                });
+                const data = await response.json().catch(() => ({}));
+                if (response.ok) { location.reload(); return; }
+                const detail = data.detail;
+                if (response.status === 409 && detail?.code === 'pantry_confirmation_required') {
+                    const item = detail.pantry_item;
+                    const finalQuantity = prompt(`${item.name} is already in your pantry.\nCurrent quantity: ${item.quantity || '(empty)'}\nPurchased quantity: ${detail.purchase_quantity || '(empty)'}\n\nEnter the final pantry quantity:`, item.quantity);
+                    if (finalQuantity === null) { checkbox.checked = !desired; return; }
+                    if (finalQuantity.length > 100) { alert('Quantity must be 100 characters or fewer.'); checkbox.checked = !desired; return; }
+                    payload = { is_purchased: true, final_quantity: finalQuantity, pantry_item_id: item.id, pantry_version: item.version, purchase_quantity: detail.purchase_quantity };
+                    continue;
+                }
+                if (response.status === 409 && detail?.code === 'pantry_changed' && payload.pantry_item_id != null) {
+                    if (!confirm('The pantry changed. Retry this purchase using the latest pantry information?')) { checkbox.checked = !desired; return; }
+                    payload = { is_purchased: true };
+                    continue;
+                }
+                throw new Error(typeof detail === 'string' ? detail : detail?.message || 'Could not update grocery item.');
+            }
         } catch (error) {
-            checkbox.checked = !checkbox.checked;
+            checkbox.checked = !desired;
             alert(error.message);
         } finally {
             checkbox.disabled = false;

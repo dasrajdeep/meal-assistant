@@ -2,8 +2,6 @@ package com.fiber.mymeals.ui.screens
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Sync
@@ -18,7 +16,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
-import com.fiber.mymeals.ui.viewmodel.AuthState
 import com.fiber.mymeals.ui.viewmodel.AuthViewModel
 import com.fiber.mymeals.ui.viewmodel.MealHealthViewModel
 
@@ -30,52 +27,22 @@ fun ProfileSettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val authState by authViewModel.authState.collectAsState()
-    val profile by mealHealthViewModel.profile.collectAsState()
+    val persona by mealHealthViewModel.persona.collectAsState()
+    val personaError by mealHealthViewModel.personaError.collectAsState()
+    val personaLoading by mealHealthViewModel.personaLoading.collectAsState()
+    var personaFeedback by remember(authState.idToken) { mutableStateOf("") }
     val context = LocalContext.current
 
-    LaunchedEffect(Unit) {
-        mealHealthViewModel.refresh()
+    LaunchedEffect(authState.idToken, authState.isSignedIn) {
+        mealHealthViewModel.refreshPersona(if (authState.isSignedIn) authState.idToken else null)
     }
-
-    var selectedGoal by remember { mutableStateOf(profile?.primaryGoal ?: "Low Sugar Diet") }
-    var nativeCuisine by remember { mutableStateOf(profile?.nativeCuisine ?: "") }
-    var stapleFoods by remember { mutableStateOf(profile?.stapleFoods ?: "") }
-    var breakfastPreferences by remember { mutableStateOf(profile?.breakfastPreferences ?: "") }
-    var typicalIngredients by remember { mutableStateOf(profile?.typicalIngredients ?: "") }
-    var preferredRecipeSources by remember { mutableStateOf(profile?.preferredRecipeSources ?: "") }
-    var customNotes by remember { mutableStateOf(profile?.customNotes ?: "") }
-    var dailyCalories by remember { mutableStateOf(profile?.dailyCalorieTarget?.toString() ?: "2200") }
-    var venueSearchArea by remember { mutableStateOf(profile?.venueSearchArea ?: "") }
-
-    LaunchedEffect(profile) {
-        profile?.let {
-            selectedGoal = it.primaryGoal
-            nativeCuisine = it.nativeCuisine
-            stapleFoods = it.stapleFoods
-            breakfastPreferences = it.breakfastPreferences
-            typicalIngredients = it.typicalIngredients
-            preferredRecipeSources = it.preferredRecipeSources
-            customNotes = it.customNotes
-            dailyCalories = it.dailyCalorieTarget?.toString() ?: "2200"
-            venueSearchArea = it.venueSearchArea
-        }
-    }
-
-    val availableGoals = listOf(
-        "Low Sugar Diet",
-        "Gain Weight",
-        "Weight Loss",
-        "High Protein / Muscle",
-        "Keto / Low Carb",
-        "Heart Healthy / Low Sodium"
-    )
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Text(
-                        text = "Profile & Health Goals",
+                        text = "Food Persona",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
@@ -239,118 +206,27 @@ fun ProfileSettingsScreen(
                 }
             }
 
-            // Dietary & Health Goals Configuration
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = "Primary Health & Diet Goal",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            items(availableGoals) { goal ->
-                                FilterChip(
-                                    selected = selectedGoal == goal,
-                                    onClick = { selectedGoal = goal },
-                                    label = { Text(goal, style = MaterialTheme.typography.labelSmall) }
-                                )
-                            }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text("Your food persona", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    if (personaLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    persona?.let { current ->
+                        Text("Status: ${current.status}")
+                        current.updatedAt?.let { Text("Updated: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it))}", style = MaterialTheme.typography.bodySmall) }
+                        current.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        current.summary?.let { summary ->
+                            if (summary.foodPreferences.isNotEmpty()) Text("Food preferences: ${summary.foodPreferences.joinToString("; ")}")
+                            if (summary.routines.isNotEmpty()) Text("Routines: ${summary.routines.joinToString("; ")}")
+                            if (summary.uncertainHypotheses.isNotEmpty()) Text("Uncertain: ${summary.uncertainHypotheses.joinToString("; ")}")
+                            summary.maxGroceryItems?.let { Text("Grocery list size limit: $it") }
+                            summary.venueSearchArea?.takeIf { it.isNotBlank() }?.let { Text("Eating-out search area: $it") }
                         }
-
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Text(
-                            text = "Culinary Background & Food Staples",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "These ensure generated meals feel culturally familiar, comforting, and use ingredients you actually keep at home.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = nativeCuisine,
-                            onValueChange = { nativeCuisine = it },
-                            label = { Text("Native / Preferred Cuisine") },
-                            placeholder = { Text("e.g. South Indian, Mediterranean, Mexican, East Asian") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = stapleFoods,
-                            onValueChange = { stapleFoods = it },
-                            label = { Text("Favorite Staple Foods") },
-                            placeholder = { Text("e.g. Rice, Lentils, Sourdough, Oats, Quinoa, Tofu") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = typicalIngredients,
-                            onValueChange = { typicalIngredients = it },
-                            label = { Text("Typical Ingredients & Seasonings") },
-                            placeholder = { Text("e.g. Olive oil, Garlic, Ginger, Mustard seeds, Ghee, Avocado") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Spacer(modifier = Modifier.height(14.dp))
-                        OutlinedTextField(
-                            value = venueSearchArea,
-                            onValueChange = { venueSearchArea = it },
-                            label = { Text("Eating-out search area") },
-                            placeholder = { Text("City or ZIP code") },
-                            supportingText = { Text("Used to find nearby restaurant alternatives; device location is not accessed.") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
-                        )
-
-                        Spacer(modifier = Modifier.height(14.dp))
-                        OutlinedTextField(
-                            value = dailyCalories,
-                            onValueChange = { dailyCalories = it },
-                            label = { Text("Daily Calorie Target") },
-                            placeholder = { Text("e.g. 2400") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Spacer(modifier = Modifier.height(12.dp))
-                        OutlinedTextField(
-                            value = customNotes,
-                            onValueChange = { customNotes = it },
-                            label = { Text("Additional Notes & Dietary Preferences") },
-                            placeholder = { Text("e.g. Low sodium, prefer batch-cooking for dinners, avoid nightshades") },
-                            modifier = Modifier.fillMaxWidth(),
-                            minLines = 3
-                        )
-
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Button(
-                            onClick = {
-                                mealHealthViewModel.updateProfile(
-                                    primaryGoal = selectedGoal,
-                                    nativeCuisine = nativeCuisine.trim(),
-                                    stapleFoods = stapleFoods.trim(),
-                                    breakfastPreferences = breakfastPreferences.trim(),
-                                    typicalIngredients = typicalIngredients.trim(),
-                                    preferredRecipeSources = preferredRecipeSources.trim(),
-                                    customNotes = customNotes.trim(),
-                                    dailyCalories = dailyCalories.toIntOrNull(),
-                                    venueSearchArea = venueSearchArea
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Save Preferences")
-                        }
+                    }
+                    personaError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    OutlinedTextField(value = personaFeedback, onValueChange = { personaFeedback = it.take(4000) }, label = { Text("Persona feedback") }, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { mealHealthViewModel.updatePersona(authState.idToken, personaFeedback.trim()) { personaFeedback = "" } }, enabled = !personaLoading && personaFeedback.isNotBlank()) { Text("Submit feedback") }
+                        OutlinedButton(onClick = { mealHealthViewModel.updatePersona(authState.idToken) }, enabled = !personaLoading) { Text("Retry") }
                     }
                 }
             }

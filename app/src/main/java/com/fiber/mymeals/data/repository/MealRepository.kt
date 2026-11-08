@@ -5,12 +5,19 @@ import com.fiber.mymeals.data.model.*
 import com.fiber.mymeals.data.remote.BackendApiService
 import com.fiber.mymeals.util.DateUtils
 import androidx.room.withTransaction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class MealRepository(
-    private val database: MealDatabase
+    private val database: MealDatabase,
+    private val backendApi: BackendApiService = BackendApiService()
 ) {
-    private val backendApi = BackendApiService()
+    companion object {
+        internal val groceryMutex = Mutex()
+    }
+
     val activeWeeklyPlan: Flow<WeeklyPlan?> = database.weeklyPlanDao().getActivePlan()
     val allMealRecords: Flow<List<MealRecord>> = database.mealRecordDao().getAllMeals()
     val allHealthLogs: Flow<List<HealthLog>> = database.healthDao().getAllLogs()
@@ -26,35 +33,111 @@ class MealRepository(
     suspend fun generateCurrentWeekPlanFromBackend(
         idToken: String,
         forceRegenerate: Boolean
-    ): WeeklyPlan {
-        // If not forcing regeneration, check local Room database first
+    ): WeeklyPlan = groceryMutex.withLock {
         val currentSaturday = DateUtils.getStartOfCurrentWeekSaturday()
-        val localExisting = database.weeklyPlanDao().getPlanForStartDate(currentSaturday)
-        if (localExisting != null && !forceRegenerate) {
-            val localMeals = database.plannedMealDao().getMealsForPlanSync(localExisting.id)
-            if (localMeals.isNotEmpty()) {
-                return localExisting
+
+        // Remote database is the primary source of truth: fetch the active plan from backend first
+        if (!forceRegenerate) {
+            val remoteCurrent = backendApi.fetchCurrentPlan(idToken)
+            if (remoteCurrent != null) {
+                return@withLock cacheRemotePlan(remoteCurrent)
             }
+            throw IllegalStateException("Could not load your grocery list. Check your connection or build a list when you're ready.")
         }
 
-        // The backend returns this week's plan if it exists, otherwise generates a new one.
-        val remotePlan = BackendApiService().generateCurrentPlan(idToken, forceRegenerate, currentSaturday)
+        // The backend returns this week's plan if it exists, otherwise builds a new grocery list.
+        val remotePlan = backendApi.generateCurrentPlan(idToken, forceRegenerate, currentSaturday)
             ?: run {
-            if (localExisting != null) return localExisting
-            throw IllegalStateException("Could not generate or load the shared meal plan. Check your connection and sign in again.")
+            throw IllegalStateException("Could not build or load your grocery list. Check your connection and sign in again.")
         }
+        cacheRemotePlan(remotePlan, replaceActivePlan = true)
+    }
 
+    suspend fun planMealsFromGroceryList(idToken: String): WeeklyPlan =
+        groceryMutex.withLock { cacheRemotePlan(backendApi.planMealsFromGroceries(idToken)) }
+
+    private suspend fun archiveCachedHistory(plan: WeeklyPlan) {
+        val meals = database.plannedMealDao().getMealsForPlanSync(plan.id)
+        val localGroceries = database.groceryDao().getItemsForPlanSync(plan.id).filter { it.serverId == null }
+        if (meals.isEmpty() && localGroceries.isEmpty()) return
+        val archiveId = database.weeklyPlanDao().insertPlan(plan.copy(id = 0, isActive = false))
+        database.plannedMealDao().insertMeals(meals.map { it.copy(id = 0, weeklyPlanId = archiveId) })
+        database.groceryDao().insertItems(localGroceries.map { it.copy(id = 0, weeklyPlanId = archiveId) })
+    }
+
+    suspend fun removeGroceryItem(item: GroceryItem, idToken: String?) = groceryMutex.withLock {
+        val token = idToken?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("Connect to remove grocery items.")
+        val current = currentGroceryItem(item)
+        val serverId = checkNotNull(current.serverId)
+        backendApi.deleteGrocery(token, serverId)
+        database.groceryDao().deleteItem(current)
+    }
+
+    suspend fun clearCheckedGroceries(idToken: String?) = groceryMutex.withLock {
+        val token = idToken?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("Connect to clear checked items.")
+        val plan = database.weeklyPlanDao().getActivePlanSync() ?: throw IllegalStateException("No active grocery list found.")
+        val removedIds = backendApi.clearCheckedGroceries(token).removedIds
+        if (removedIds.isNotEmpty()) database.groceryDao().deleteItemsByServerIds(plan.id, removedIds)
+    }
+
+    private suspend fun currentGroceryItem(item: GroceryItem): GroceryItem {
+        val serverId = item.serverId ?: throw IllegalStateException("Refresh the grocery list before changing this item.")
+        val activePlan = database.weeklyPlanDao().getActivePlanSync()
+        if (activePlan?.id != item.weeklyPlanId) throw IllegalStateException("The grocery list changed. Refresh and retry.")
+        return database.groceryDao().getItemByServerId(activePlan.id, serverId)
+            ?: throw IllegalStateException("The grocery item changed. Refresh and retry.")
+    }
+
+    suspend fun fetchAndCacheCurrentPlan(idToken: String): WeeklyPlan? = groceryMutex.withLock {
+        backendApi.fetchCurrentPlan(idToken)?.let { cacheRemotePlan(it) }
+    }
+
+    suspend fun fetchInventoryBudget(idToken: String) = groceryMutex.withLock {
+        backendApi.fetchInventoryBudget(idToken)
+    }
+
+    private suspend fun cacheRemotePlan(
+        remotePlan: com.fiber.mymeals.data.remote.BackendWeeklyPlanDto,
+        replaceActivePlan: Boolean = false
+    ): WeeklyPlan {
         var cachedPlan: WeeklyPlan? = null
         database.withTransaction {
             val planDao = database.weeklyPlanDao()
-            val previousPlan = planDao.getPlanForStartDate(remotePlan.weekStartDate)
-            val localPlan = WeeklyPlan(
-                id = previousPlan?.id ?: 0,
-                weekStartDate = remotePlan.weekStartDate,
-                summary = remotePlan.summary,
-                isActive = true
-            )
-            val planId = planDao.insertPlan(localPlan)
+            val previousPlan = planDao.getActivePlanSync()?.takeIf {
+                !replaceActivePlan && it.weekStartDate == remotePlan.weekStartDate
+            }
+            if (previousPlan != null) {
+                val localMeals = database.plannedMealDao().getMealsForPlanSync(previousPlan.id)
+                val localGroceries = database.groceryDao().getItemsForPlanSync(previousPlan.id)
+                val changedMeals = localMeals.size != remotePlan.meals.size || localMeals.any { local ->
+                    remotePlan.meals.none { remote ->
+                        local.dayOfWeek == remote.dayOfWeek && local.mealType.name == remote.mealType.uppercase() &&
+                            local.title == remote.title && local.description == remote.description &&
+                            local.ingredients == remote.ingredients && local.instructions == remote.instructions &&
+                            local.adjustmentFeedback == remote.adjustmentFeedback && local.isCompleted == remote.isCompleted
+                    }
+                }
+                if (changedMeals || localGroceries.any { it.serverId == null }) archiveCachedHistory(previousPlan)
+            }
+            val planId = if (previousPlan != null) {
+                planDao.updatePlan(
+                    previousPlan.copy(
+                        summary = remotePlan.summary,
+                        isActive = true,
+                        stage = remotePlan.stage
+                    )
+                )
+                previousPlan.id
+            } else {
+                planDao.insertPlan(
+                    WeeklyPlan(
+                        weekStartDate = remotePlan.weekStartDate,
+                        summary = remotePlan.summary,
+                        isActive = true,
+                        stage = remotePlan.stage
+                    )
+                )
+            }
             planDao.deactivateOtherPlans(planId)
             database.plannedMealDao().deleteMealsForPlan(planId)
             database.groceryDao().clearItemsForPlan(planId)
@@ -91,10 +174,17 @@ class MealRepository(
                     name = grocery.name,
                     quantity = grocery.quantity,
                     category = grocery.category,
-                    isPurchased = grocery.isPurchased
+                    isPurchased = grocery.isPurchased,
+                    serverId = grocery.id
                 )
             })
-            cachedPlan = localPlan.copy(id = planId)
+            cachedPlan = WeeklyPlan(
+                id = planId,
+                weekStartDate = remotePlan.weekStartDate,
+                summary = remotePlan.summary,
+                isActive = true,
+                stage = remotePlan.stage
+            )
         }
         return checkNotNull(cachedPlan)
     }
@@ -118,6 +208,7 @@ class MealRepository(
                         customNotes = remotePrefs.customNotes,
                         dailyCalorieTarget = remotePrefs.dailyCalories,
                         venueSearchArea = remotePrefs.venueSearchArea,
+                        maxGroceryItems = remotePrefs.maxGroceryItems,
                         updatedAt = remoteTs
                     )
                     database.profileDao().saveProfile(synced)
@@ -126,13 +217,8 @@ class MealRepository(
                 }
             }
 
-            // 2. Sync active weekly plan if present
-            val plan = database.weeklyPlanDao().getAllPlans().firstOrNull { it.isActive }
-            if (plan != null) {
-                val meals = database.plannedMealDao().getMealsForPlanSync(plan.id)
-                val groceries = database.groceryDao().getItemsForPlanSync(plan.id)
-                backendApi.syncWeeklyPlan(idToken, plan, meals, groceries)
-            }
+            // 2. Sync active weekly plan from server (remote is source of truth)
+            fetchAndCacheCurrentPlan(idToken)
 
             // 3. Sync Meal Logs from backend (including meals logged in Web UI)
             val remoteMeals = backendApi.fetchMealLogs(idToken)
@@ -158,7 +244,8 @@ class MealRepository(
                                 ingredients = rm.ingredients,
                                 adjustments = rm.adjustments,
                                 calories = rm.calories,
-                                sugarGrams = rm.sugarGrams
+                                sugarGrams = rm.sugarGrams,
+                                mealType = rm.mealType
                             )
                         )
                     }
@@ -191,7 +278,40 @@ class MealRepository(
                 }
             }
 
+            // 4. Sync Allergies from backend (including allergens added on Web UI)
+            val remoteAllergies = backendApi.fetchAllergies(idToken)
+            if (remoteAllergies != null) {
+                val existingLocal = database.allergyDao().getAllAllergensSync()
+                val existingMap = existingLocal.associateBy { it.allergen.lowercase() }
+
+                for (ra in remoteAllergies) {
+                    val localMatch = existingMap[ra.allergen.lowercase()]
+                    if (localMatch == null) {
+                        database.allergyDao().insertAllergen(
+                            AllergyIntoleranceRecord(
+                                allergen = ra.allergen,
+                                severity = ra.severity,
+                                detectedReason = ra.detectedReason,
+                                isActive = ra.isActive,
+                                detectedTimestamp = if (ra.detectedTimestamp > 0) ra.detectedTimestamp else System.currentTimeMillis()
+                            )
+                        )
+                    } else if (localMatch.isActive != ra.isActive || localMatch.severity != ra.severity) {
+                        // Update state to match backend
+                        if (ra.isActive) {
+                            if (ra.severity == "CONFIRMED") {
+                                database.allergyDao().confirmAllergen(localMatch.id)
+                            }
+                        } else {
+                            database.allergyDao().deactivateAllergen(localMatch.id)
+                        }
+                    }
+                }
+            }
+
             true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             false
         }
@@ -268,24 +388,25 @@ class MealRepository(
         return updatedMeal
     }
 
-    suspend fun toggleGroceryPurchased(item: GroceryItem, isPurchased: Boolean, idToken: String?) {
-        if (!idToken.isNullOrBlank()) {
-            val synced = backendApi.updateCurrentGrocery(
-                idToken,
-                com.fiber.mymeals.data.remote.BackendGroceryMutation(
-                    name = item.name,
-                    category = item.category,
-                    isPurchased = isPurchased,
-                )
-            )
-            if (!synced) throw IllegalStateException("Could not sync grocery update to your account.")
+    suspend fun toggleGroceryPurchased(item: GroceryItem, request: com.fiber.mymeals.data.remote.PurchaseRequest, idToken: String?): com.fiber.mymeals.data.remote.PurchaseResult = groceryMutex.withLock {
+        val token = idToken?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("Sign in and connect to update your pantry.")
+        val current = currentGroceryItem(item)
+        val serverId = checkNotNull(current.serverId)
+        val result = backendApi.purchaseGrocery(token, serverId, request)
+        if (result is com.fiber.mymeals.data.remote.PurchaseResult.Success) {
+            database.groceryDao().updateItemPurchased(current.id, result.item.isPurchased)
+            val remote = backendApi.fetchCurrentPlan(token)
+            if (remote != null) cacheRemotePlan(remote)
         }
-        database.groceryDao().updateItemPurchased(item.id, isPurchased)
+        result
     }
 
-    suspend fun addCustomGroceryItem(planId: Long, name: String, category: String, idToken: String?) {
+    suspend fun addCustomGroceryItem(planId: Long, name: String, category: String, quantity: String, idToken: String?) = groceryMutex.withLock {
         if (!idToken.isNullOrBlank()) {
-            val remote = backendApi.addCurrentGrocery(idToken, name, category)
+            if (database.weeklyPlanDao().getActivePlanSync()?.id != planId) {
+                throw IllegalStateException("The grocery list changed. Refresh and retry.")
+            }
+            val remote = backendApi.addCurrentGrocery(idToken, name, category, quantity)
                 ?: throw IllegalStateException("Could not add grocery item to your account.")
             database.groceryDao().insertSingleItem(
                 GroceryItem(
@@ -294,17 +415,20 @@ class MealRepository(
                     quantity = remote.quantity,
                     category = remote.category,
                     isPurchased = remote.isPurchased,
+                    serverId = remote.id,
                 )
             )
-            return
+            return@withLock
         }
-        database.groceryDao().insertSingleItem(
-            GroceryItem(
-                weeklyPlanId = planId,
-                name = name,
-                category = category
-            )
-        )
+        throw IllegalStateException("Connect to add grocery items to your account.")
+    }
+
+    suspend fun updateGroceryQuantity(item: GroceryItem, quantity: String, idToken: String?) = groceryMutex.withLock {
+        val token = idToken?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("Connect to update grocery items.")
+        val current = currentGroceryItem(item)
+        val serverId = checkNotNull(current.serverId)
+        backendApi.updateGroceryQuantity(token, serverId, quantity)
+        database.groceryDao().updateItemQuantity(current.id, quantity)
     }
 
     suspend fun logMeal(meal: MealRecord, idToken: String?): Long {
@@ -315,6 +439,7 @@ class MealRepository(
                     title = meal.title,
                     description = meal.description,
                     source = meal.source.name,
+                    mealType = meal.mealType,
                     restaurantName = meal.restaurantName,
                     ingredients = meal.ingredients,
                     adjustments = meal.adjustments,

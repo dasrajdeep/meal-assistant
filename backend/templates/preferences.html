@@ -1,109 +1,84 @@
 {% extends "base.html" %}
 
-{% block title %}Culinary & Dietary Preferences - MyMeals{% endblock %}
+{% block title %}Food Persona - MyMeals{% endblock %}
 
 {% block content %}
 <div class="max-w-3xl mx-auto">
     <div class="mb-8">
-        <h1 class="text-3xl font-extrabold text-gray-900 tracking-tight">Culinary Preferences & Goals</h1>
-        <p class="text-sm text-gray-500 mt-1">Configure your personal food profile so AI-generated weekly menus feel culturally authentic and aligned with your body.</p>
+        <h1 class="text-3xl font-extrabold text-gray-900 tracking-tight">Food Persona</h1>
     </div>
 
-    <div id="save-alert" class="hidden mb-6 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-medium">
-        Preferences saved successfully!
-    </div>
+    <section class="mb-8 border-b border-gray-200 pb-6" aria-labelledby="persona-heading">
+        <div class="flex flex-wrap items-center justify-between gap-3"><h2 id="persona-heading" class="text-xl font-bold">Your food persona</h2><button type="button" id="persona-retry" class="rounded-lg border border-gray-300 px-3 py-2 text-sm font-semibold disabled:opacity-60">Refresh persona</button></div>
+        <p id="persona-status" class="mt-2 text-sm text-gray-600" role="status" aria-live="polite">Loading persona...</p>
+        <div id="persona-summary" class="mt-4 space-y-4"></div>
+        <form id="persona-feedback-form" class="mt-6 space-y-2">
+            <label for="persona-feedback" class="block text-sm font-semibold">Persona feedback</label>
+            <textarea id="persona-feedback" required maxlength="4000" rows="3" placeholder="Share changes to your cuisine, health goals, or grocery limit." class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"></textarea>
+            <button type="submit" class="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">Submit feedback</button>
+            <p id="feedback-status" class="text-sm" role="status" aria-live="polite"></p>
+        </form>
+    </section>
 
-    <form id="preferences-form" class="space-y-6 bg-white p-8 rounded-2xl shadow-sm border border-gray-200">
-        <!-- Goal Selection -->
-        <div>
-            <label class="block text-sm font-bold text-gray-700 mb-2">Primary Nutritional Goal</label>
-            <select name="primary_goal" id="primary_goal" class="w-full px-4 py-2.5 rounded-lg border border-gray-300 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 text-gray-900">
-                <option value="Low Sugar Diet" {% if pref.primary_goal == 'Low Sugar Diet' %}selected{% endif %}>Low Sugar Diet / Blood Sugar Stability</option>
-                <option value="Gain Weight" {% if pref.primary_goal == 'Gain Weight' %}selected{% endif %}>Gain Weight / Muscle Building</option>
-                <option value="Weight Loss" {% if pref.primary_goal == 'Weight Loss' %}selected{% endif %}>Healthy Weight Loss</option>
-                <option value="High Protein" {% if pref.primary_goal == 'High Protein' %}selected{% endif %}>High Protein Athletic Performance</option>
-                <option value="Keto / Low Carb" {% if pref.primary_goal == 'Keto / Low Carb' %}selected{% endif %}>Keto / Very Low Carb</option>
-                <option value="Heart Healthy" {% if pref.primary_goal == 'Heart Healthy' %}selected{% endif %}>Heart Healthy / Low Sodium</option>
-            </select>
-        </div>
-
-        <!-- Native Cuisine -->
-        <div>
-            <label class="block text-sm font-bold text-gray-700 mb-1">Native / Preferred Cuisine</label>
-            <p class="text-xs text-gray-500 mb-2">Ensures the recipe palette matches your cultural background.</p>
-            <input type="text" name="native_cuisine" id="native_cuisine" value="{{ pref.native_cuisine }}" placeholder="e.g. South Indian, Mediterranean, Mexican, East Asian" class="w-full px-4 py-2.5 rounded-lg border border-gray-300 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500">
-        </div>
-
-        <div>
-            <label class="block text-sm font-bold text-gray-700 mb-1">Eating-out search area</label>
-            <p class="text-xs text-gray-500 mb-2">City or ZIP used to search nearby restaurants. Device location is not accessed.</p>
-            <input type="text" name="venue_search_area" id="venue_search_area" maxlength="255" value="{{ pref.venue_search_area or '' }}" placeholder="e.g. Seattle, WA or 98101" class="w-full px-4 py-2.5 rounded-lg border border-gray-300 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500">
-        </div>
-
-        <!-- Staple Foods -->
-        <div>
-            <label class="block text-sm font-bold text-gray-700 mb-1">Favorite Staple Foods</label>
-            <p class="text-xs text-gray-500 mb-2">Base staples you always like having on hand.</p>
-            <input type="text" name="staple_foods" id="staple_foods" value="{{ pref.staple_foods }}" placeholder="e.g. Rice, Lentils, Sourdough, Oats, Quinoa, Tofu" class="w-full px-4 py-2.5 rounded-lg border border-gray-300 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500">
-        </div>
-
-        <!-- Typical Ingredients -->
-        <div>
-            <label class="block text-sm font-bold text-gray-700 mb-1">Typical Cooking Ingredients & Seasonings</label>
-            <p class="text-xs text-gray-500 mb-2">Pantry essentials you frequently cook with.</p>
-            <input type="text" name="typical_ingredients" id="typical_ingredients" value="{{ pref.typical_ingredients }}" placeholder="e.g. Olive oil, Garlic, Ginger, Mustard seeds, Ghee, Avocado, Black beans" class="w-full px-4 py-2.5 rounded-lg border border-gray-300 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500">
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-                <label class="block text-sm font-bold text-gray-700 mb-1">Daily Calorie Target</label>
-                <input type="number" name="daily_calories" id="daily_calories" value="{{ pref.daily_calories or 2200 }}" class="w-full px-4 py-2.5 rounded-lg border border-gray-300 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500">
-            </div>
-        </div>
-
-        <!-- Custom Notes -->
-        <div>
-            <label class="block text-sm font-bold text-gray-700 mb-1">Additional Notes for AI Chef</label>
-            <textarea name="custom_notes" id="custom_notes" rows="3" placeholder="e.g. Prefer batch cooking on Sundays, keep weeknight dinners under 20 minutes" class="w-full px-4 py-2.5 rounded-lg border border-gray-300 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500">{{ pref.custom_notes }}</textarea>
-        </div>
-
-        <div class="pt-4 border-t border-gray-100 flex justify-end">
-            <button type="submit" class="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-sm transition">
-                Save Preferences
-            </button>
-        </div>
-    </form>
 </div>
 {% endblock %}
 
 {% block scripts %}
 <script>
-    document.getElementById('preferences-form').addEventListener('submit', function(e) {
-        e.preventDefault();
-        const payload = {
-            primary_goal: document.getElementById('primary_goal').value,
-            native_cuisine: document.getElementById('native_cuisine').value,
-            venue_search_area: document.getElementById('venue_search_area').value.trim(),
-            staple_foods: document.getElementById('staple_foods').value,
-            typical_ingredients: document.getElementById('typical_ingredients').value,
-            daily_calories: parseInt(document.getElementById('daily_calories').value) || 2200,
-            custom_notes: document.getElementById('custom_notes').value,
-            updated_at: Date.now()
-        };
-
-        fetch('/api/user/preferences', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        })
-        .then(res => res.json())
-        .then(data => {
-            const alertBox = document.getElementById('save-alert');
-            alertBox.classList.remove('hidden');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-            setTimeout(() => alertBox.classList.add('hidden'), 3500);
-        })
-        .catch(err => alert('Save failed: ' + err));
+    function showPersona(persona) {
+        const status = document.getElementById('persona-status');
+        const labels = { ready: 'Ready', stale: 'Stale', updating: 'Updating', error: 'Refresh failed' };
+        const updated = persona.updated_at ? ` | Generated ${new Date(persona.updated_at).toLocaleString()}` : '';
+        status.textContent = `${labels[persona.status] || persona.status}${updated}${persona.error ? ' | ' + persona.error : ''}${persona.summary && persona.status !== 'ready' ? ' | Showing previous persona.' : ''}`;
+        const container = document.getElementById('persona-summary');
+        container.replaceChildren();
+        if (!persona.summary) return;
+        for (const [key, label] of [['food_preferences', 'Food preferences'], ['routines', 'Routines'], ['uncertain_hypotheses', 'Possible patterns (unconfirmed)']]) {
+            const values = persona.summary[key] || [];
+            if (!values.length) continue;
+            const section = document.createElement('div');
+            const heading = document.createElement('h3'); heading.className = 'text-sm font-semibold'; heading.textContent = label;
+            const list = document.createElement('ul'); list.className = 'mt-1 list-disc list-inside text-sm text-gray-600';
+            values.forEach(value => { const item = document.createElement('li'); item.textContent = value; list.appendChild(item); });
+            section.append(heading, list); container.appendChild(section);
+        }
+        for (const [key, label] of [['max_grocery_items', 'Grocery list size limit'], ['venue_search_area', 'Eating-out search area']]) {
+            const value = persona.summary[key];
+            if (value == null || value === '') continue;
+            const section = document.createElement('div');
+            const heading = document.createElement('h3'); heading.className = 'text-sm font-semibold'; heading.textContent = label;
+            const detail = document.createElement('p'); detail.className = 'mt-1 text-sm text-gray-600'; detail.textContent = value;
+            section.append(heading, detail); container.appendChild(section);
+        }
+    }
+    async function loadPersona() {
+        try {
+            const response = await fetch('/api/user/persona');
+            if (!response.ok) throw new Error('Persona unavailable. Please try again.');
+            showPersona(await response.json());
+        } catch (error) { document.getElementById('persona-status').textContent = error.message; }
+    }
+    async function updatePersona(url, payload, button, status) {
+        button.disabled = true;
+        status.textContent = 'Updating persona...';
+        try {
+            const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, ...(payload ? { body: JSON.stringify(payload) } : {}) });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not update persona.');
+            showPersona(data);
+            if (payload) status.textContent = 'Feedback saved.';
+            return true;
+        } catch (error) { status.textContent = error.message; return false; }
+        finally { button.disabled = false; }
+    }
+    document.getElementById('persona-retry').addEventListener('click', event => updatePersona('/api/user/persona/retry', null, event.currentTarget, document.getElementById('persona-status')));
+    document.getElementById('persona-feedback-form').addEventListener('submit', async event => {
+        event.preventDefault();
+        const field = document.getElementById('persona-feedback');
+        const text = field.value.trim();
+        if (!text) { document.getElementById('feedback-status').textContent = 'Feedback cannot be blank.'; return; }
+        if (await updatePersona('/api/user/persona/feedback', { text }, event.currentTarget.querySelector('button'), document.getElementById('feedback-status'))) field.value = '';
     });
+    loadPersona();
 </script>
 {% endblock %}

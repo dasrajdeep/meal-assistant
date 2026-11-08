@@ -1,335 +1,113 @@
 {% extends "base.html" %}
-
-{% block title %}Weekly Meal Plan - MyMeals{% endblock %}
-
+{% block title %}Meal Ideas - MyMeals{% endblock %}
 {% block content %}
-<div>
-    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between mb-8">
-        <div>
-            <h1 class="text-3xl font-extrabold text-gray-900 tracking-tight">Weekly Meal Plan</h1>
-            {% if plan %}
-            <p class="text-sm text-gray-500 mt-1">
-                Week starting Saturday &bull; {{ plan.summary }}
-            </p>
-            {% else %}
-            <p class="text-sm text-gray-500 mt-1">No plan generated yet. Generate one here to sync it with your Android app.</p>
-            {% endif %}
-        </div>
-        <div class="mt-4 sm:mt-0 flex space-x-3">
-            <button id="generate-plan-button" onclick="generateWeeklyPlan()" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg transition text-sm disabled:opacity-60 disabled:cursor-wait">
-                {% if plan %}Regenerate Plan{% else %}Generate Plan{% endif %}
-            </button>
-            <a href="/groceries" class="px-4 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold rounded-lg border border-emerald-200 transition text-sm">
-                View Grocery List ({{ groceries|length }} items)
-            </a>
-        </div>
+<div class="max-w-3xl mx-auto">
+    <div class="mb-6 flex flex-col items-center gap-3 text-center">
+        <div><h1 class="text-3xl font-extrabold text-gray-900">Meal Ideas</h1><p class="mt-1 text-sm text-gray-500">Make something with your pantry.</p></div>
+        <div class="flex justify-center gap-4 text-sm font-semibold text-emerald-700"><a href="/pantry">Pantry</a><a href="/groceries">Groceries</a></div>
     </div>
-
-    <p id="generate-plan-status" class="hidden mb-6 text-sm" role="status" aria-live="polite"></p>
-
-    {% if not plan or not meals %}
-    <div class="bg-white rounded-2xl border border-gray-200 p-12 text-center max-w-lg mx-auto">
-        <span class="text-4xl block mb-3">📅</span>
-        <h3 class="text-lg font-bold text-gray-900 mb-1">No Active Meal Plan</h3>
-        <p class="text-sm text-gray-500 mb-6">Your generated plan will also appear in the Android app when signed in with this Google account.</p>
-        <a href="/preferences" class="inline-block px-5 py-2.5 bg-emerald-600 text-white font-bold rounded-lg text-sm shadow-sm hover:bg-emerald-700 transition">
-            Set Culinary Preferences
-        </a>
-    </div>
-    {% else %}
-    <!-- Day tabs -->
-    <div class="mb-6 flex space-x-2 overflow-x-auto pb-2 border-b border-gray-200">
-        {% set days = ["Saturday", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday"] %}
-        {% for day_name in days %}
-        {% set offset = loop.index0 %}
-        <button onclick="showDay({{ offset }})" id="tab-btn-{{ offset }}" class="day-tab px-4 py-2 rounded-lg text-sm font-semibold whitespace-nowrap transition {% if offset == 0 %}bg-emerald-600 text-white{% else %}bg-white text-gray-700 hover:bg-gray-100{% endif %}">
-            {{ day_name }}
-        </button>
-        {% endfor %}
-    </div>
-
-    <!-- Day meals containers -->
-    {% for offset in range(7) %}
-    <div id="day-container-{{ offset }}" class="day-content {% if offset != 0 %}hidden{% endif %} space-y-6">
-        {% set day_meals = meals | selectattr('day_of_week', 'equalto', offset) | list %}
-        {% if day_meals|length == 0 %}
-        <div class="bg-white p-8 rounded-xl border border-gray-200 text-center text-gray-500 text-sm">
-            No meals recorded for this day yet.
-        </div>
-        {% else %}
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {% for meal in day_meals %}
-            <div class="bg-white rounded-2xl border border-gray-200 shadow-sm p-6 flex flex-col justify-between hover:shadow-md transition {% if meal.is_completed %}opacity-60 bg-gray-50{% endif %}">
-                <div>
-                    <div class="flex items-center justify-between mb-2">
-                        <div class="flex items-center space-x-2">
-                            <span class="text-xs font-bold uppercase tracking-wider text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-md">
-                                {{ meal.meal_type }}
-                            </span>
-                        </div>
-                        <label class="flex items-center space-x-1.5 text-xs text-gray-500 cursor-pointer">
-                            <input type="checkbox" onchange="toggleMealComplete({{ meal.id }}, this.checked)" {% if meal.is_completed %}checked{% endif %} class="rounded text-emerald-600 focus:ring-emerald-500">
-                            <span>Eaten</span>
-                        </label>
-                    </div>
-
-                    <h3 class="text-lg font-bold text-gray-900 mb-1 leading-snug">{{ meal.title }}</h3>
-                    <p class="text-xs text-gray-500 mb-4">{{ meal.description }}</p>
-
-                    <!-- Time & macros -->
-                    <div class="flex flex-wrap gap-1.5 mb-4 text-xs">
-                        {% if meal.prep_time_minutes %}
-                        <span class="bg-gray-100 text-gray-700 px-2 py-0.5 rounded font-medium">Prep: {{ meal.prep_time_minutes }}m</span>
-                        {% endif %}
-                        {% if meal.cook_time_minutes %}
-                        <span class="bg-gray-100 text-gray-700 px-2 py-0.5 rounded font-medium">Cook: {{ meal.cook_time_minutes }}m</span>
-                        {% endif %}
-                        {% if meal.estimated_calories %}
-                        <span class="bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded font-semibold">{{ meal.estimated_calories }} kcal</span>
-                        {% endif %}
-                        {% if meal.estimated_protein_grams %}
-                        <span class="bg-blue-50 text-blue-700 px-2 py-0.5 rounded font-medium">P: {{ meal.estimated_protein_grams }}g</span>
-                        {% endif %}
-                        {% if meal.estimated_sugar_grams %}
-                        <span class="bg-amber-50 text-amber-700 px-2 py-0.5 rounded font-medium">Sugar: {{ meal.estimated_sugar_grams }}g</span>
-                        {% endif %}
-                    </div>
-
-                    <!-- Ingredients -->
-                    <div class="mb-4">
-                        <h4 class="text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">Ingredients</h4>
-                        <ul class="text-xs text-gray-600 space-y-1 list-disc list-inside">
-                            {% for ing in meal.ingredients %}
-                            <li>{{ ing }}</li>
-                            {% endfor %}
-                        </ul>
-                    </div>
-
-                    <!-- Instructions -->
-                    {% if meal.instructions %}
-                    <div class="mb-4">
-                        <h4 class="text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">Recipe Steps</h4>
-                        <ol class="text-xs text-gray-600 space-y-1.5 list-decimal list-inside">
-                            {% for step in meal.instructions %}
-                            <li class="pl-1">{{ step }}</li>
-                            {% endfor %}
-                        </ol>
-                    </div>
-                    {% endif %}
-
-                    {% if meal.rationale %}
-                    <div class="p-3 bg-amber-50 rounded-lg text-xs text-amber-800 mb-3 border border-amber-100">
-                        <strong>💡 Rationale:</strong> {{ meal.rationale }}
-                    </div>
-                    {% endif %}
-
-                    <details class="mb-3 border-t border-gray-100 pt-3">
-                        <summary class="cursor-pointer text-sm font-semibold text-emerald-700">Customize recipe</summary>
-                        <form class="mt-3 space-y-2" onsubmit="customizeMeal(event, {{ offset }}, '{{ meal.meal_type }}')">
-                            <textarea required rows="2" maxlength="1000" placeholder="What would you like changed?" class="meal-feedback w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"></textarea>
-                            <button class="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700">Update recipe</button>
-                        </form>
-                    </details>
-                    <div class="mt-3 border-t border-gray-100 pt-3">
-                        <button type="button" class="eating-out-trigger rounded-lg border border-gray-300 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50" onclick="loadEatingOut(this, {{ offset }}, '{{ meal.meal_type }}')">Find an eating-out alternative</button>
-                        <p class="mt-1 text-[11px] text-gray-500">Order ideas are suggestions; restaurant menus and item availability are not verified.</p>
-                        <div class="eating-out-results mt-2 space-y-3" aria-live="polite"></div>
-                    </div>
-                </div>
-            </div>
-            {% endfor %}
-        </div>
-        {% endif %}
-    </div>
-    {% endfor %}
-    {% endif %}
+    <form id="idea-form" class="mx-auto w-full max-w-xl space-y-4 border-b border-gray-200 pb-6 text-center">
+        <div><label for="idea-type" class="block mb-1 text-sm font-semibold">Meal</label><select id="idea-type" class="mx-auto block w-full sm:w-48 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"><option value="BREAKFAST">Breakfast</option><option value="LUNCH">Lunch</option><option value="DINNER">Dinner</option></select></div>
+        <div><label for="idea-request" class="block mb-1 text-sm font-semibold">Request <span class="font-normal text-gray-500">(optional)</span></label><textarea id="idea-request" maxlength="1000" rows="2" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-left text-sm"></textarea></div>
+        <button id="idea-submit" class="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60">Get an idea</button>
+    </form>
+    <p id="idea-status" class="mt-4 text-center text-sm text-gray-600" role="status" aria-live="polite"></p>
+    <div id="empty-pantry-links" class="hidden mt-2 text-center text-sm text-emerald-700"><a class="underline" href="/pantry">Manage pantry</a> &middot; <a class="underline" href="/groceries">Shopping list</a></div>
+    <article id="idea-result" class="hidden mx-auto w-full max-w-xl py-6 space-y-5">
+        <div class="text-center"><p id="idea-result-type" class="text-xs font-semibold uppercase text-emerald-700"></p><h2 id="idea-title" class="mt-1 text-2xl font-bold"></h2><p id="idea-summary" class="mt-2 text-sm text-gray-600"></p></div>
+        <p id="idea-nutrition" class="text-center text-sm text-gray-700"></p>
+        <div><h3 class="font-semibold">Ingredients</h3><ul id="idea-ingredients" class="mt-2 list-disc list-inside text-sm text-gray-700 space-y-1"></ul></div>
+        <div><h3 class="font-semibold">Instructions</h3><ol id="idea-instructions" class="mt-2 list-decimal list-inside text-sm text-gray-700 space-y-1"></ol></div>
+        <p id="idea-rationale" class="text-sm text-gray-600"></p>
+        <p class="text-xs text-gray-500">Nutrition is estimated. Check ingredients against your allergies and dietary needs.</p>
+        <button type="button" id="open-log" class="mx-auto block rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700">Log this meal</button>
+    </article>
+    <form id="idea-log-form" class="hidden mx-auto w-full max-w-xl space-y-3 border-t border-gray-200 py-6">
+        <h2 class="text-center text-lg font-bold">Log meal</h2>
+        <label class="block text-sm">Title<input id="log-title" required maxlength="255" class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2"></label>
+        <label class="block text-sm">Meal<select id="log-type" class="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2"><option value="BREAKFAST">Breakfast</option><option value="LUNCH">Lunch</option><option value="DINNER">Dinner</option></select></label>
+        <label class="block text-sm">Description<textarea id="log-description" rows="2" class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2"></textarea></label>
+        <label class="block text-sm">Ingredients, one per line<textarea id="log-ingredients" rows="4" class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2"></textarea></label>
+        <div class="grid grid-cols-2 gap-3"><label class="text-sm">Calories<input id="log-calories" type="number" min="0" step="1" class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2"></label><label class="text-sm">Sugar (g)<input id="log-sugar" type="number" min="0" step="any" class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2"></label></div>
+        <div class="flex justify-center gap-3"><button id="log-submit" class="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">Save meal</button><button type="button" id="cancel-log" class="rounded-lg border border-gray-300 px-4 py-2 text-sm">Cancel</button></div>
+        <p id="log-status" class="text-sm" role="status" aria-live="polite"></p>
+    </form>
 </div>
 {% endblock %}
-
 {% block scripts %}
 <script>
-    const PLAN_WEEK_START = {{ plan.week_start_date if plan else 'null' }};
-
-    // Week start is stored as a timestamp; rounding to the nearest UTC day tolerates client/server timezone offsets.
-    function todayPlanOffset() {
-        if (PLAN_WEEK_START === null) return 0;
-        const now = new Date();
-        const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000;
-        return Math.round(today - Math.round(PLAN_WEEK_START / 86400000));
-    }
-
-    function lockPastDays() {
-        const todayOffset = todayPlanOffset();
-        document.querySelectorAll('.day-content').forEach(container => {
-            const offset = Number(container.id.replace('day-container-', ''));
-            if (offset >= todayOffset) return;
-            container.querySelectorAll('input, textarea, button, select').forEach(el => { el.disabled = true; });
-            container.querySelectorAll('details').forEach(el => {
-                el.removeAttribute('open');
-                el.classList.add('pointer-events-none', 'opacity-50');
-            });
-            container.classList.add('opacity-75');
-            const note = document.createElement('p');
-            note.className = 'text-xs text-gray-500';
-            note.textContent = 'Past day: meals are read-only.';
-            container.prepend(note);
-        });
-    }
-
-    document.addEventListener('DOMContentLoaded', () => {
-        if (PLAN_WEEK_START !== null && todayPlanOffset() >= 7 && autoRegenerateForNewWeek()) return;
-        lockPastDays();
-        const todayTab = Math.min(Math.max(todayPlanOffset(), 0), 6);
-        if (document.getElementById('day-container-' + todayTab)) showDay(todayTab);
-    });
-
-    // Local Saturday 00:00 of the current week, matching how the Android app defines a week.
-    function localWeekStartMillis() {
-        const now = new Date();
-        const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-        start.setDate(start.getDate() - ((start.getDay() + 1) % 7));
-        return start.getTime();
-    }
-
-    // Returns true when a request was started; the session flag prevents a retry loop after a failure.
-    function autoRegenerateForNewWeek() {
-        const weekStart = localWeekStartMillis();
-        const attemptKey = 'autoPlanAttempt:' + weekStart;
-        if (sessionStorage.getItem(attemptKey)) return false;
-        sessionStorage.setItem(attemptKey, '1');
-        generateWeeklyPlan({ force: false, weekStart, automatic: true });
-        return true;
-    }
-
-    async function generateWeeklyPlan(options = {}) {
-        const button = document.getElementById('generate-plan-button');
-        const status = document.getElementById('generate-plan-status');
-        button.disabled = true;
-        button.textContent = 'Generating...';
-        status.classList.remove('hidden', 'text-red-600', 'text-emerald-700');
-        status.classList.add('text-gray-600');
-        status.textContent = options.automatic
-            ? 'A new week has started. Creating your plan for this week...'
-            : 'Creating your personalized 7-day plan. This can take a minute.';
-
-        try {
-            const response = await fetch('/api/plans/generate', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    force_regenerate: options.force !== false,
-                    week_start_date: options.weekStart ?? localWeekStartMillis()
-                })
-            });
-            const data = await response.json().catch(() => ({}));
-            if (!response.ok) throw new Error(data.detail || 'Plan generation failed.');
-            status.classList.remove('text-gray-600');
-            status.classList.add('text-emerald-700');
-            status.textContent = 'Plan generated. Reloading...';
-            window.location.reload();
-        } catch (error) {
-            button.disabled = false;
-            button.textContent = '{{ "Regenerate Plan" if plan else "Generate Plan" }}';
-            status.classList.remove('text-gray-600');
-            status.classList.add('text-red-600');
-            status.textContent = error.message;
+let currentIdea = null;
+const ideaForm = document.getElementById('idea-form');
+const logForm = document.getElementById('idea-log-form');
+function errorMessage(data, fallback) {
+    return typeof data.detail === 'string' ? data.detail : data.detail?.message || fallback;
+}
+function setList(id, values) {
+    const list = document.getElementById(id);
+    list.replaceChildren(...values.map(value => { const item = document.createElement('li'); item.textContent = value; return item; }));
+}
+ideaForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = document.getElementById('idea-submit');
+    const status = document.getElementById('idea-status');
+    button.disabled = true;
+    button.textContent = 'Generating...';
+    status.textContent = 'Generating an idea...';
+    document.getElementById('empty-pantry-links').classList.add('hidden');
+    document.getElementById('idea-result').classList.add('hidden');
+    logForm.classList.add('hidden');
+    currentIdea = null;
+    try {
+        const response = await fetch('/api/meal-ideas', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ meal_type: document.getElementById('idea-type').value, request: document.getElementById('idea-request').value.trim() || null }) });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            if (data.detail?.code === 'empty_pantry') document.getElementById('empty-pantry-links').classList.remove('hidden');
+            throw new Error(errorMessage(data, 'Could not generate an idea. Please try again.'));
         }
-    }
-
-    async function customizeMeal(event, dayOffset, mealType) {
-        event.preventDefault();
-        const form = event.currentTarget;
-        const button = form.querySelector('button');
-        button.disabled = true;
-        try {
-            const response = await fetch(`/api/plans/current/meals/${dayOffset}/${mealType.toLowerCase()}/customize`, {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ feedback: form.querySelector('.meal-feedback').value })
-            });
-            const data = await response.json().catch(() => ({}));
-            if (!response.ok) throw new Error(data.detail || 'Could not customize this recipe.');
-            window.location.reload();
-        } catch (error) {
-            alert(error.message);
-            button.disabled = false;
-        }
-    }
-
-    async function loadEatingOut(button, dayOffset, mealType) {
-        const results = button.parentElement.querySelector('.eating-out-results');
-        button.disabled = true;
-        results.textContent = 'Searching nearby restaurants...';
-        try {
-            const response = await fetch(`/api/plans/current/meals/${dayOffset}/${mealType.toLowerCase()}/eating-out`, {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ limit: 5 })
-            });
-            const data = await response.json().catch(() => ({}));
-            if (!response.ok) throw new Error(data.detail || 'Could not find nearby alternatives.');
-            results.replaceChildren();
-            if (!data.venues.length) {
-                results.textContent = 'No nearby restaurants found for this meal.';
-                return;
-            }
-            for (const venue of data.venues) {
-                const card = document.createElement('article');
-                card.className = 'border-l-2 border-emerald-300 pl-3 py-1';
-                const name = document.createElement('h4');
-                name.className = 'text-sm font-semibold text-gray-900';
-                name.textContent = venue.name;
-                const meta = document.createElement('p');
-                meta.className = 'text-xs text-gray-500';
-                meta.textContent = [venue.venue_type, venue.price_level, venue.address].filter(Boolean).join(' · ');
-                const idea = document.createElement('p');
-                idea.className = 'mt-1 text-xs text-gray-700';
-                idea.textContent = `Order idea (unverified): ${venue.order_idea}`;
-                card.append(name, meta, idea);
-                if (venue.rationale) {
-                    const rationale = document.createElement('p'); rationale.className = 'mt-1 text-xs text-gray-500'; rationale.textContent = venue.rationale; card.append(rationale);
-                }
-                const links = document.createElement('div'); links.className = 'mt-1 flex gap-3 text-xs';
-                if (venue.google_maps_url) {
-                    const maps = document.createElement('a'); maps.href = venue.google_maps_url; maps.target = '_blank'; maps.rel = 'noopener noreferrer'; maps.textContent = 'Google Maps'; maps.className = 'text-emerald-700 underline'; links.append(maps);
-                }
-                if (venue.website_url) {
-                    const site = document.createElement('a'); site.href = venue.website_url; site.target = '_blank'; site.rel = 'noopener noreferrer'; site.textContent = 'Website'; site.className = 'text-emerald-700 underline'; links.append(site);
-                }
-                card.append(links);
-                results.append(card);
-            }
-        } catch (error) {
-            results.textContent = error.message;
-        } finally {
-            button.disabled = false;
-        }
-    }
-
-    function showDay(offset) {
-        document.querySelectorAll('.day-content').forEach(el => el.classList.add('hidden'));
-        document.querySelectorAll('.day-tab').forEach(el => {
-            el.classList.remove('bg-emerald-600', 'text-white');
-            el.classList.add('bg-white', 'text-gray-700');
-        });
-
-        const activeContainer = document.getElementById('day-container-' + offset);
-        if (activeContainer) activeContainer.classList.remove('hidden');
-
-        const activeTab = document.getElementById('tab-btn-' + offset);
-        if (activeTab) {
-            activeTab.classList.add('bg-emerald-600', 'text-white');
-            activeTab.classList.remove('bg-white', 'text-gray-700');
-        }
-    }
-
-    function toggleMealComplete(mealId, completed) {
-        fetch(`/api/meals/${mealId}/complete`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ is_completed: completed })
-        })
-        .then(res => res.json())
-        .then(() => location.reload())
-        .catch(err => alert('Update failed: ' + err));
-    }
+        currentIdea = data;
+        document.getElementById('idea-result-type').textContent = data.meal_type;
+        document.getElementById('idea-title').textContent = data.title;
+        document.getElementById('idea-summary').textContent = data.summary;
+        document.getElementById('idea-nutrition').textContent = `Estimated: ${data.estimated_calories} kcal | Sugar ${data.estimated_sugar_grams} g | Protein ${data.estimated_protein_grams} g | Carbs ${data.estimated_carbs_grams} g | Fat ${data.estimated_fat_grams} g`;
+        setList('idea-ingredients', data.ingredients.map(item => `${item.quantity} ${item.name}`.trim()));
+        setList('idea-instructions', data.instructions);
+        document.getElementById('idea-rationale').textContent = data.rationale;
+        document.getElementById('open-log').disabled = false;
+        document.getElementById('idea-result').classList.remove('hidden');
+        status.textContent = '';
+    } catch (error) { status.textContent = error.message; }
+    finally { button.disabled = false; button.textContent = 'Get an idea'; }
+});
+document.getElementById('open-log').addEventListener('click', () => {
+    if (!currentIdea) return;
+    document.getElementById('log-title').value = currentIdea.title;
+    document.getElementById('log-type').value = currentIdea.meal_type;
+    document.getElementById('log-description').value = currentIdea.summary;
+    document.getElementById('log-ingredients').value = currentIdea.ingredients.map(item => `${item.quantity} ${item.name}`.trim()).join('\n');
+    document.getElementById('log-calories').value = currentIdea.estimated_calories;
+    document.getElementById('log-sugar').value = currentIdea.estimated_sugar_grams;
+    document.getElementById('log-status').textContent = '';
+    logForm.classList.remove('hidden');
+    document.getElementById('log-title').focus();
+});
+document.getElementById('cancel-log').addEventListener('click', () => logForm.classList.add('hidden'));
+logForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = document.getElementById('log-submit');
+    const status = document.getElementById('log-status');
+    const calories = document.getElementById('log-calories').value;
+    const sugar = document.getElementById('log-sugar').value;
+    button.disabled = true;
+    status.textContent = 'Saving...';
+    try {
+        const response = await fetch('/api/meal-logs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: document.getElementById('log-title').value.trim(), description: document.getElementById('log-description').value, source: 'COOKED', meal_type: document.getElementById('log-type').value, ingredients: document.getElementById('log-ingredients').value.split('\n').map(value => value.trim()).filter(Boolean), calories: calories === '' ? null : Number(calories), sugar_grams: sugar === '' ? null : Number(sugar) }) });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(errorMessage(data, 'Could not log meal.'));
+        logForm.classList.add('hidden');
+        document.getElementById('open-log').disabled = true;
+        document.getElementById('idea-status').textContent = 'Meal logged. View it in Meals.';
+    } catch (error) { status.textContent = error.message; }
+    finally { button.disabled = false; }
+});
 </script>
 {% endblock %}

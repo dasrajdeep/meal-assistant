@@ -30,7 +30,8 @@ import com.fiber.mymeals.util.DateUtils
 fun WeeklyPlanScreen(
     viewModel: PlanViewModel,
     onNavigateToLogMeal: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenGroceries: () -> Unit = {}
 ) {
     val activePlan by viewModel.activePlan.collectAsState()
     val plannedMeals by viewModel.plannedMeals.collectAsState()
@@ -45,6 +46,17 @@ fun WeeklyPlanScreen(
     var mealToAdjust by remember { mutableStateOf<PlannedMeal?>(null) }
     val todayPlanOffset = activePlan?.let { DateUtils.getPlanDayOffsetForToday(it.weekStartDate) } ?: 0
     var selectedMealForRecipe by remember { mutableStateOf<PlannedMeal?>(null) }
+    var confirmRebuild by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refresh()
+    }
+
+    LaunchedEffect(activePlan?.id) {
+        if (activePlan != null && plannedMeals.isEmpty()) {
+            viewModel.refresh()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -67,7 +79,7 @@ fun WeeklyPlanScreen(
                 },
                 actions = {
                     FilledTonalButton(
-                        onClick = { viewModel.checkAndLoadPlan(forceRegenerate = true) },
+                        onClick = { if (activePlan == null) viewModel.checkAndLoadPlan(forceRegenerate = true, onSuccess = onOpenGroceries) else confirmRebuild = true },
                         enabled = !isLoading,
                         modifier = Modifier.padding(end = 8.dp)
                     ) {
@@ -77,7 +89,7 @@ fun WeeklyPlanScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Regenerate Week")
+                        Text(if (activePlan == null) "Build Grocery List" else "Rebuild Grocery List")
                     }
                 }
             )
@@ -203,11 +215,6 @@ fun WeeklyPlanScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
-                            Text(
-                                text = "Meals stream live as each day is generated",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                            )
                         }
                     }
                 }
@@ -228,18 +235,37 @@ fun WeeklyPlanScreen(
                             CircularProgressIndicator(modifier = Modifier.size(36.dp))
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = "Generating ${DateUtils.getDayLabel(selectedDayOffset)}'s recipes...",
+                                text = loadingProgressMessage,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
+                        } else if (activePlan?.stage == "GROCERIES") {
+                            Text(
+                                text = "Your grocery list is ready",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Review or edit it, then plan this week's meals from it.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(onClick = onOpenGroceries) {
+                                Text("Review grocery list")
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(onClick = { viewModel.planMealsFromList() }) {
+                                Text("Plan meals from this list")
+                            }
                         } else {
                             Text(
-                                text = "No meals generated for ${DateUtils.getDayLabel(selectedDayOffset)}",
+                                text = "No meals planned for ${DateUtils.getDayLabel(selectedDayOffset)}",
                                 style = MaterialTheme.typography.bodyLarge
                             )
                             Spacer(modifier = Modifier.height(12.dp))
-                            Button(onClick = { viewModel.checkAndLoadPlan(forceRegenerate = true) }) {
-                                Text("Generate Weekly Plan with OpenAI")
+                            Button(onClick = { viewModel.checkAndLoadPlan(forceRegenerate = true, onSuccess = onOpenGroceries) }) {
+                                Text("Build Grocery List")
                             }
                         }
                     }
@@ -310,6 +336,21 @@ fun WeeklyPlanScreen(
                 }
                 mealToAdjust = null
             }
+        )
+    }
+
+    if (confirmRebuild) {
+        AlertDialog(
+            onDismissRequest = { confirmRebuild = false },
+            title = { Text("Rebuild grocery list?") },
+            text = { Text("This replaces your grocery list edits and this week's meals with a new list built from your preferences.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRebuild = false
+                    viewModel.checkAndLoadPlan(forceRegenerate = true, onSuccess = onOpenGroceries)
+                }) { Text("Rebuild") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRebuild = false }) { Text("Cancel") } }
         )
     }
 

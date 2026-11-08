@@ -7,8 +7,6 @@ import com.fiber.mymeals.data.local.MealDatabase
 import com.fiber.mymeals.data.remote.BackendApiService
 import com.fiber.mymeals.data.remote.BackendPantryItemDto
 import com.fiber.mymeals.data.remote.BackendPantryItemMutation
-import com.fiber.mymeals.data.remote.BackendRecipeSuggestionDto
-import com.fiber.mymeals.data.remote.BackendRecipeSuggestionRequest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,17 +19,17 @@ class PantryViewModel(application: Application) : AndroidViewModel(application) 
     private val _items = MutableStateFlow<List<BackendPantryItemDto>>(emptyList())
     val items: StateFlow<List<BackendPantryItemDto>> = _items.asStateFlow()
 
-    private val _recipes = MutableStateFlow<List<BackendRecipeSuggestionDto>>(emptyList())
-    val recipes: StateFlow<List<BackendRecipeSuggestionDto>> = _recipes.asStateFlow()
-
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
-    private val _isSuggesting = MutableStateFlow(false)
-    val isSuggesting: StateFlow<Boolean> = _isSuggesting.asStateFlow()
-
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
+
+    private val _isAdding = MutableStateFlow(false)
+    val isAdding: StateFlow<Boolean> = _isAdding.asStateFlow()
+
+    private val _pendingItemIds = MutableStateFlow<Set<Long>>(emptySet())
+    val pendingItemIds: StateFlow<Set<Long>> = _pendingItemIds.asStateFlow()
 
     private var idToken: String? = null
 
@@ -67,22 +65,50 @@ class PantryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun addItem(name: String, quantity: String, category: String, notes: String) {
+    fun addItem(name: String, quantity: String, category: String, notes: String, onSuccess: () -> Unit = {}) {
         val token = idToken ?: return failSignedOut()
+        if (_isAdding.value) return
+        if (_items.value.any { it.name.equals(name.trim(), ignoreCase = true) }) {
+            _error.value = "This ingredient is already in your pantry."
+            return
+        }
+        _isAdding.value = true
         viewModelScope.launch {
             _error.value = null
             try {
-                api.addPantryItem(token, BackendPantryItemMutation(name.trim(), quantity.trim(), category, notes.trim()))
+                val saved = api.addPantryItem(token, BackendPantryItemMutation(name.trim(), quantity.trim(), category, notes.trim()))
                     ?: throw IllegalStateException("Could not save ingredient.")
-                refresh()
+                _items.value = _items.value.filterNot { it.id == saved.id } + saved
+                onSuccess()
             } catch (error: Exception) {
                 _error.value = error.localizedMessage ?: "Could not save ingredient."
+            } finally {
+                _isAdding.value = false
+            }
+        }
+    }
+
+    fun updateCategory(itemId: Long, category: String) {
+        val token = idToken ?: return failSignedOut()
+        if (itemId in _pendingItemIds.value) return
+        _pendingItemIds.value = _pendingItemIds.value + itemId
+        viewModelScope.launch {
+            _error.value = null
+            try {
+                val saved = api.updatePantryCategory(token, itemId, category)
+                _items.value = _items.value.map { if (it.id == itemId) saved else it }
+            } catch (error: Exception) {
+                _error.value = error.localizedMessage ?: "Could not update category."
+            } finally {
+                _pendingItemIds.value = _pendingItemIds.value - itemId
             }
         }
     }
 
     fun removeItem(itemId: Long) {
         val token = idToken ?: return failSignedOut()
+        if (itemId in _pendingItemIds.value) return
+        _pendingItemIds.value = _pendingItemIds.value + itemId
         viewModelScope.launch {
             _error.value = null
             try {
@@ -90,29 +116,8 @@ class PantryViewModel(application: Application) : AndroidViewModel(application) 
                 _items.value = _items.value.filterNot { it.id == itemId }
             } catch (error: Exception) {
                 _error.value = error.localizedMessage ?: "Could not remove ingredient."
-            }
-        }
-    }
-
-    fun suggestRecipes(maxAdditionalIngredients: Int, mealType: String?) {
-        val token = idToken ?: return failSignedOut()
-        viewModelScope.launch {
-            _isSuggesting.value = true
-            _error.value = null
-            try {
-                val response = api.suggestRecipes(
-                    token,
-                    BackendRecipeSuggestionRequest(
-                        count = 5,
-                        maxAdditionalIngredients = maxAdditionalIngredients,
-                        mealType = mealType,
-                    ),
-                ) ?: throw IllegalStateException("Could not suggest recipes. Check your connection and pantry.")
-                _recipes.value = response.recipes
-            } catch (error: Exception) {
-                _error.value = error.localizedMessage ?: "Could not suggest recipes."
             } finally {
-                _isSuggesting.value = false
+                _pendingItemIds.value = _pendingItemIds.value - itemId
             }
         }
     }

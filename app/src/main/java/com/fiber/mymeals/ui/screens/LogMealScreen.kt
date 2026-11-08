@@ -222,6 +222,9 @@ fun MealRecordCard(
 @Composable
 fun AddMealDialog(
     onDismiss: () -> Unit,
+    initialMeal: MealRecord? = null,
+    error: String? = null,
+    saving: Boolean = false,
     onSave: (
         title: String,
         desc: String,
@@ -233,14 +236,14 @@ fun AddMealDialog(
         sugar: Float?
     ) -> Unit
 ) {
-    var title by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
+    var title by remember { mutableStateOf(initialMeal?.title ?: "") }
+    var description by remember { mutableStateOf(initialMeal?.description ?: "") }
     var isEatingOut by remember { mutableStateOf(false) }
     var restaurantName by remember { mutableStateOf("") }
-    var ingredientsInput by remember { mutableStateOf("") }
-    var adjustmentsInput by remember { mutableStateOf("") }
-    var caloriesInput by remember { mutableStateOf("") }
-    var sugarInput by remember { mutableStateOf("") }
+    var ingredientsInput by remember { mutableStateOf(initialMeal?.ingredients?.joinToString(", ") ?: "") }
+    var adjustmentsInput by remember { mutableStateOf(initialMeal?.adjustments ?: "") }
+    var caloriesInput by remember { mutableStateOf(initialMeal?.calories?.toString() ?: "") }
+    var sugarInput by remember { mutableStateOf(initialMeal?.sugarGrams?.toString() ?: "") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -252,7 +255,7 @@ fun AddMealDialog(
                     .imePadding(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                item {
+                if (initialMeal == null) item {
                     Row(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -269,6 +272,8 @@ fun AddMealDialog(
                         )
                     }
                 }
+
+                error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
 
                 if (isEatingOut) {
                     item {
@@ -288,6 +293,15 @@ fun AddMealDialog(
                         onValueChange = { title = it },
                         label = { Text("Meal / Dish Name") },
                         placeholder = { Text("e.g. Grilled Salmon Salad") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                item {
+                    OutlinedTextField(
+                        value = description,
+                        onValueChange = { description = it },
+                        label = { Text("Description") },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -353,7 +367,7 @@ fun AddMealDialog(
                         )
                     }
                 },
-                enabled = title.isNotBlank()
+                enabled = title.isNotBlank() && !saving
             ) {
                 Text("Log Meal")
             }

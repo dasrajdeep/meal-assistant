@@ -38,9 +38,31 @@ class UserPreference(Base):
     custom_notes = Column(Text, default="")
     daily_calories = Column(Integer, default=2200)
     venue_search_area = Column(String(255), default="", nullable=False)
+    max_grocery_items = Column(Integer, nullable=True)
     updated_at = Column(BigInteger, default=lambda: int(time.time() * 1000), nullable=False)
 
     user = relationship("User", back_populates="preferences")
+
+class UserPersona(Base):
+    __tablename__ = "user_personas"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
+    summary = Column(JSON, nullable=True)
+    source_revision = Column(Integer, default=0, nullable=False)
+    generated_revision = Column(Integer, nullable=True)
+    generation_attempt = Column(Integer, default=0, nullable=False)
+    status = Column(String(20), default="stale", nullable=False)
+    error = Column(Text, nullable=True)
+    updated_at = Column(BigInteger, nullable=True)
+
+class PersonaFeedback(Base):
+    __tablename__ = "persona_feedback"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    text = Column(Text, nullable=False)
+    created_at = Column(BigInteger, default=lambda: int(time.time() * 1000), nullable=False)
 
 class WeeklyPlanRecord(Base):
     __tablename__ = "weekly_plans"
@@ -50,6 +72,7 @@ class WeeklyPlanRecord(Base):
     week_start_date = Column(BigInteger, nullable=False, index=True)
     summary = Column(Text, default="")
     is_active = Column(Boolean, default=True)
+    stage = Column(String(20), default="PLANNED", nullable=False)  # GROCERIES = list built, meals not planned yet
     created_at = Column(BigInteger, default=lambda: int(time.time() * 1000))
 
     user = relationship("User", back_populates="plans")
@@ -90,6 +113,7 @@ class GroceryItemRecord(Base):
     quantity = Column(String(100), default="")
     category = Column(String(100), default="Pantry")
     is_purchased = Column(Boolean, default=False)
+    transferred_to_pantry = Column(Boolean, default=False, nullable=False)
 
     plan = relationship("WeeklyPlanRecord", back_populates="groceries")
 
@@ -154,5 +178,6 @@ class PantryItemRecord(Base):
     category = Column(String(100), default="Pantry")
     notes = Column(Text, default="")
     created_at = Column(BigInteger, default=lambda: int(time.time() * 1000), nullable=False)
+    version = Column(Integer, default=1, nullable=False)
 
     user = relationship("User", back_populates="pantry_items")

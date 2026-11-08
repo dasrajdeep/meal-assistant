@@ -23,6 +23,7 @@ data class WeeklyPlan(
     val weekStartDate: Long, // Epoch timestamp of the Saturday starting the week (00:00:00)
     val summary: String,
     val isActive: Boolean = true,
+    val stage: String = "PLANNED", // GROCERIES = list built, meals not planned yet
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -61,7 +62,8 @@ data class GroceryItem(
     val name: String,
     val quantity: String = "",
     val category: String = "Pantry", // Produce, Meats/Proteins, Dairy & Substitutes, Pantry, etc.
-    val isPurchased: Boolean = false
+    val isPurchased: Boolean = false,
+    val serverId: Long? = null
 )
 
 @Serializable
@@ -77,7 +79,8 @@ data class MealRecord(
     val ingredients: List<String> = emptyList(),
     val adjustments: String? = null,
     val calories: Int? = null,
-    val sugarGrams: Float? = null
+    val sugarGrams: Float? = null,
+    val mealType: String? = null
 )
 
 @Serializable
@@ -127,6 +130,7 @@ data class UserProfile(
     val customNotes: String = "",
     val dailyCalorieTarget: Int? = 2200,
     val venueSearchArea: String = "",
+    val maxGroceryItems: Int? = null,
     val updatedAt: Long = System.currentTimeMillis()
 )
 

@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import List, Optional, Literal
 from pydantic import BaseModel, Field
 
 class TokenVerificationRequest(BaseModel):
@@ -23,10 +23,61 @@ class UserPreferencesDto(BaseModel):
     custom_notes: str = ""
     daily_calories: Optional[int] = 2200
     venue_search_area: str = ""
+    max_grocery_items: Optional[int] = Field(default=None, ge=5, le=200)
     updated_at: Optional[int] = None
 
     class Config:
         from_attributes = True
+
+class PersonaSummary(BaseModel):
+    food_preferences: List[str]
+    routines: List[str]
+    uncertain_hypotheses: List[str]
+    max_grocery_items: Optional[int] = Field(default=None, strict=True, ge=5, le=200)
+    venue_search_area: Optional[str] = Field(default=None, strict=True, max_length=255)
+
+class PersonaDto(BaseModel):
+    summary: Optional[PersonaSummary] = None
+    status: Literal["stale", "updating", "ready", "error"]
+    error: Optional[str] = None
+    source_revision: int
+    generated_revision: Optional[int] = None
+    updated_at: Optional[int] = None
+    effective_max_grocery_items: Optional[int] = None
+
+    class Config:
+        from_attributes = True
+
+class PersonaFeedbackRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+
+class PersonaFeedbackDto(PersonaFeedbackRequest):
+    id: int
+    created_at: int
+
+    class Config:
+        from_attributes = True
+
+class MealIdeaRequest(BaseModel):
+    meal_type: Literal["BREAKFAST", "LUNCH", "DINNER"]
+    request: Optional[str] = Field(default=None, max_length=1000)
+
+class MealIdeaIngredient(BaseModel):
+    name: str
+    quantity: str
+
+class MealIdeaDto(BaseModel):
+    title: str
+    meal_type: Literal["BREAKFAST", "LUNCH", "DINNER"]
+    summary: str
+    ingredients: List[MealIdeaIngredient]
+    instructions: List[str]
+    estimated_calories: int
+    estimated_sugar_grams: float
+    estimated_protein_grams: float
+    estimated_carbs_grams: float
+    estimated_fat_grams: float
+    rationale: str
 
 class PlannedMealDto(BaseModel):
     id: Optional[int] = None
@@ -57,6 +108,7 @@ class GroceryItemDto(BaseModel):
     quantity: str = ""
     category: str = "Pantry"
     is_purchased: bool = False
+    transferred_to_pantry: bool = False
 
     class Config:
         from_attributes = True
@@ -66,6 +118,7 @@ class WeeklyPlanDto(BaseModel):
     week_start_date: int
     summary: str = ""
     is_active: bool = True
+    stage: str = "PLANNED"
     meals: List[PlannedMealDto] = Field(default_factory=list)
     groceries: List[GroceryItemDto] = Field(default_factory=list)
 
@@ -106,12 +159,27 @@ class GroceryItemUpdate(BaseModel):
     quantity: Optional[str] = None
     category: Optional[str] = None
     is_purchased: Optional[bool] = None
+    final_quantity: Optional[str] = Field(default=None, max_length=100)
+    pantry_item_id: Optional[int] = None
+    pantry_version: Optional[int] = Field(default=None, ge=1)
+    purchase_quantity: Optional[str] = Field(default=None, max_length=100)
 
 class CurrentGroceryUpdate(BaseModel):
     name: str
     category: str = "Pantry"
     quantity: Optional[str] = None
     is_purchased: Optional[bool] = None
+    final_quantity: Optional[str] = Field(default=None, max_length=100)
+    pantry_item_id: Optional[int] = None
+    pantry_version: Optional[int] = Field(default=None, ge=1)
+    purchase_quantity: Optional[str] = Field(default=None, max_length=100)
+
+class GroceryPurchaseRequest(BaseModel):
+    is_purchased: bool
+    final_quantity: Optional[str] = Field(default=None, max_length=100)
+    pantry_item_id: Optional[int] = None
+    pantry_version: Optional[int] = Field(default=None, ge=1)
+    purchase_quantity: Optional[str] = Field(default=None, max_length=100)
 
 class MealLogCreate(BaseModel):
     title: str
@@ -201,6 +269,7 @@ class PantryItemUpdate(BaseModel):
 class PantryItemDto(PantryItemCreate):
     id: int
     created_at: int
+    version: int = 1
 
     class Config:
         from_attributes = True

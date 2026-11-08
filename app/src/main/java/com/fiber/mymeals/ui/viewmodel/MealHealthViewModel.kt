@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.fiber.mymeals.data.local.MealDatabase
 import com.fiber.mymeals.data.model.*
 import com.fiber.mymeals.data.repository.MealRepository
+import com.fiber.mymeals.data.remote.BackendApiService
+import com.fiber.mymeals.data.remote.PersonaDto
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -15,6 +17,8 @@ class MealHealthViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+    private val _isLogging = MutableStateFlow(false)
+    val isLogging = _isLogging.asStateFlow()
 
     val meals: StateFlow<List<MealRecord>> = repository.allMealRecords
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -30,6 +34,67 @@ class MealHealthViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+    private val _persona = MutableStateFlow<PersonaDto?>(null)
+    val persona = _persona.asStateFlow()
+    private val _personaError = MutableStateFlow<String?>(null)
+    val personaError = _personaError.asStateFlow()
+    private val _personaLoading = MutableStateFlow(false)
+    val personaLoading = _personaLoading.asStateFlow()
+    private val _profileMessage = MutableStateFlow<String?>(null)
+    val profileMessage = _profileMessage.asStateFlow()
+    private var personaRequestId = 0
+
+    fun clearPersona() {
+        personaRequestId++
+        _persona.value = null
+        _personaError.value = null
+        _personaLoading.value = false
+    }
+
+    fun refreshPersona(token: String?) {
+        clearPersona()
+        if (token.isNullOrBlank()) {
+            _personaError.value = "Sign in to view your persona."
+            return
+        }
+        val requestId = personaRequestId
+        viewModelScope.launch {
+            _personaLoading.value = true
+            try {
+                val response = BackendApiService().persona(token)
+                if (requestId == personaRequestId) _persona.value = response
+            } catch (error: Exception) {
+                if (requestId == personaRequestId) _personaError.value = error.localizedMessage ?: "Persona unavailable."
+            } finally {
+                if (requestId == personaRequestId) _personaLoading.value = false
+            }
+        }
+    }
+
+    fun updatePersona(token: String?, feedback: String? = null, onSuccess: () -> Unit = {}) {
+        if (token.isNullOrBlank()) {
+            _personaError.value = "Sign in to update your persona."
+            return
+        }
+        if (_personaLoading.value) return
+        val requestId = personaRequestId
+        viewModelScope.launch {
+            _personaLoading.value = true
+            _personaError.value = null
+            try {
+                val api = BackendApiService()
+                val response = if (feedback == null) api.retryPersona(token) else api.personaFeedback(token, feedback)
+                if (requestId == personaRequestId) {
+                    _persona.value = response
+                    onSuccess()
+                }
+            } catch (error: Exception) {
+                if (requestId == personaRequestId) _personaError.value = error.localizedMessage ?: "Could not update persona."
+            } finally {
+                if (requestId == personaRequestId) _personaLoading.value = false
+            }
+        }
+    }
 
     init {
         refresh()
@@ -60,9 +125,14 @@ class MealHealthViewModel(application: Application) : AndroidViewModel(applicati
         ingredients: List<String>,
         adjustments: String?,
         calories: Int?,
-        sugarGrams: Float?
+        sugarGrams: Float?,
+        mealType: String? = null,
+        onSuccess: () -> Unit = {}
     ) {
+        if (_isLogging.value) return
         viewModelScope.launch {
+            _isLogging.value = true
+            _errorMessage.value = null
             try {
                 val profile = repository.getProfileSync()
                 repository.logMeal(
@@ -74,12 +144,17 @@ class MealHealthViewModel(application: Application) : AndroidViewModel(applicati
                         ingredients = ingredients,
                         adjustments = adjustments,
                         calories = calories,
-                        sugarGrams = sugarGrams
+                        sugarGrams = sugarGrams,
+                        mealType = mealType
                     ),
                     profile?.lastIdToken
                 )
+                _errorMessage.value = null
+                onSuccess()
             } catch (e: Exception) {
                 _errorMessage.value = e.localizedMessage ?: "Could not log meal."
+            } finally {
+                _isLogging.value = false
             }
         }
     }
@@ -160,7 +235,8 @@ class MealHealthViewModel(application: Application) : AndroidViewModel(applicati
         preferredRecipeSources: String,
         customNotes: String,
         dailyCalories: Int?,
-        venueSearchArea: String
+        venueSearchArea: String,
+        maxGroceryItems: Int?
     ) {
         viewModelScope.launch {
             val current = repository.getProfileSync() ?: UserProfile()
@@ -175,15 +251,19 @@ class MealHealthViewModel(application: Application) : AndroidViewModel(applicati
                 customNotes = customNotes,
                 dailyCalorieTarget = dailyCalories,
                 venueSearchArea = venueSearchArea.trim(),
+                maxGroceryItems = maxGroceryItems,
                 updatedAt = now
             )
             repository.updateProfile(updated)
 
-            // Live-first write to remote database
             val idToken = updated.lastIdToken
-            if (!idToken.isNullOrBlank()) {
-                val backendService = com.fiber.mymeals.data.remote.BackendApiService()
-                backendService.syncPreferences(idToken, updated)
+            _profileMessage.value = null
+            if (idToken.isNullOrBlank() || !BackendApiService().syncPreferences(idToken, updated)) {
+                _profileMessage.value = "Saved locally, but food details could not sync. Connect and save again."
+                clearPersona()
+            } else {
+                _profileMessage.value = "Food details saved."
+                refreshPersona(idToken)
             }
         }
     }

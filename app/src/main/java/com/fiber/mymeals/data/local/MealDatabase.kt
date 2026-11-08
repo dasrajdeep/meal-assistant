@@ -19,7 +19,7 @@ import com.fiber.mymeals.data.model.*
         AllergyIntoleranceRecord::class,
         UserProfile::class
     ],
-    version = 11,
+    version = 14,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -119,6 +119,32 @@ abstract class MealDatabase : RoomDatabase() {
             }
         }
 
+        // Databases created before updatedAt was added to the profile would otherwise be wiped.
+        private val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE user_profile ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        private val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE user_profile ADD COLUMN maxGroceryItems INTEGER")
+            }
+        }
+
+        private val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE weekly_plans ADD COLUMN stage TEXT NOT NULL DEFAULT 'PLANNED'")
+            }
+        }
+
+        internal val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE grocery_items ADD COLUMN serverId INTEGER")
+                db.execSQL("ALTER TABLE meal_records ADD COLUMN mealType TEXT")
+            }
+        }
+
         @Volatile
         private var INSTANCE: MealDatabase? = null
 
@@ -128,8 +154,7 @@ abstract class MealDatabase : RoomDatabase() {
                     context.applicationContext,
                     MealDatabase::class.java,
                     "mymeals_database"
-                ).addMigrations(MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
-                    .fallbackToDestructiveMigration(dropAllTables = true)
+                ).addMigrations(MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
                     .build()
                 INSTANCE = instance
                 instance

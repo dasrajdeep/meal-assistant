@@ -1,3 +1,4 @@
+import json
 import os
 
 import requests
@@ -79,7 +80,7 @@ def search_places(meal_title: str, meal_description: str, search_area: str, limi
     return [place for place in places if isinstance(place, dict) and place.get("id")][:limit]
 
 
-def make_order_ideas(meal, preferences, allergies: list[str], places: list[dict]) -> list[EatingOutVenueDto]:
+def make_order_ideas(meal, preferences, allergies: list[str], places: list[dict], persona=None) -> list[EatingOutVenueDto]:
     if not places:
         return []
     venue_context = []
@@ -98,9 +99,10 @@ def make_order_ideas(meal, preferences, allergies: list[str], places: list[dict]
         "that a menu item is available, or quote a price. Return valid JSON only.",
         f"For the planned meal below, give one concise order idea suited to each venue's type. "
         f"Ideas must be framed as suggestions to look for or ask about, not verified menu items. "
-        f"Respect allergies and the user's nutrition preferences.\n"
+        f"Active allergies override all preferences. A current persona supersedes conflicting legacy food details.\n"
         f"Planned meal: {meal.title}. {meal.description}\n"
-        f"User goal: {preferences.primary_goal}; cuisine preference: {preferences.native_cuisine or 'any'}.\n"
+        f"Legacy goal: {preferences.primary_goal}; cuisine: {preferences.native_cuisine or 'any'}.\n"
+        f"Current persona: {json.dumps(persona or {})}\n"
         f"Allergies to avoid: {allergies}\n"
         f"Venues: {venue_context}\n"
         'Return {"suggestions":[{"place_id":"...","order_idea":"...","rationale":"..."}]} '

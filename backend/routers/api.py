@@ -1,16 +1,23 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
+import json
 import time
+import threading
+from types import SimpleNamespace
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from database import get_db
 from models import (
     AllergyIntoleranceRecord, HealthLogRecord, MealLogRecord, User, UserPreference,
-    WeeklyPlanRecord, PlannedMealRecord, GroceryItemRecord, PantryItemRecord
+    WeeklyPlanRecord, PlannedMealRecord, GroceryItemRecord, PantryItemRecord, UserPersona, PersonaFeedback
 )
 from schemas import (
     TokenVerificationRequest, UserResponse, UserPreferencesDto,
     WeeklyPlanDto, PlannedMealDto, GroceryItemDto,
     MealCompletionRequest, MealCustomizeRequest, PlanGenerationRequest,
     GroceryItemCreate, GroceryItemUpdate, CurrentGroceryUpdate, MealLogCreate, MealLogDto,
+    GroceryPurchaseRequest,
+    PersonaDto, PersonaFeedbackRequest, PersonaFeedbackDto, MealIdeaRequest, MealIdeaDto,
     HealthLogCreate, HealthLogDto, AllergyCreate, AllergyUpdate, AllergyDto,
     MealFeedbackRequest, AllergyAnalysisRequest, PlannedMealCompletionRequest,
     PantryItemCreate, PantryItemUpdate, PantryItemDto,
@@ -19,11 +26,42 @@ from schemas import (
 from auth import get_current_user, verify_google_id_token, get_or_create_user
 from plan_generation import (
     PlanGenerationError, analyze_allergy_feedback, build_history_context, customize_meal,
-    current_week_start_timestamp, generate_weekly_plan, suggest_recipes
+    current_week_start_timestamp, generate_grocery_basket, plan_meals_from_groceries, suggest_recipes,
+    generate_persona, generate_meal_idea, persona_setting, inventory_budget, DEFAULT_BASKET_SIZE,
 )
 from eating_out import PlacesSearchError, make_order_ideas, search_places
+from config import settings
+from debug_prompts import clear_prompts, get_prompts, is_same_origin
 
 router = APIRouter(prefix="/api", tags=["API"])
+_persona_locks = {}
+_persona_locks_guard = threading.Lock()
+
+
+def _debug_subject(request: Request) -> str:
+    if settings.ENV != "development":
+        raise HTTPException(status_code=404, detail="Not found")
+    if request.headers.get("x-mymeals-debug") != "1" or not is_same_origin(request):
+        raise HTTPException(status_code=403, detail="Debug mode is not enabled")
+    session = request.cookies.get("user_session")
+    if not session:
+        raise HTTPException(status_code=401, detail="Web sign-in required")
+    identity = verify_google_id_token(session)
+    subject = identity.get("sub")
+    if not subject:
+        raise HTTPException(status_code=401, detail="Web sign-in required")
+    return str(subject)
+
+
+@router.get("/debug/prompts")
+def read_debug_prompts(request: Request):
+    return JSONResponse({"prompts": get_prompts(_debug_subject(request))}, headers={"Cache-Control": "no-store"})
+
+
+@router.delete("/debug/prompts")
+def delete_debug_prompts(request: Request):
+    clear_prompts(_debug_subject(request))
+    return JSONResponse({"status": "cleared"}, headers={"Cache-Control": "no-store"})
 
 
 def _planned_meal_log(user: User, meal: PlannedMealRecord, adjustments: str | None) -> MealLogRecord:
@@ -84,8 +122,9 @@ def backfill_completed_meal_logs(db: Session, user: User) -> None:
         db.commit()
 
 
-def _load_history(db: Session, user: User) -> dict:
-    backfill_completed_meal_logs(db, user)
+def _load_history(db: Session, user: User, backfill: bool = True) -> dict:
+    if backfill:
+        backfill_completed_meal_logs(db, user)
     eaten = db.query(MealLogRecord).filter(MealLogRecord.user_id == user.id).order_by(
         MealLogRecord.timestamp.desc()).limit(30).all()
     feedback = db.query(PlannedMealRecord).join(WeeklyPlanRecord).filter(
@@ -107,14 +146,28 @@ def _load_history(db: Session, user: User) -> dict:
         "feedback": [{"title": m.title, "feedback": m.adjustment_feedback} for m in feedback],
         "allergies": [{"allergen": a.allergen, "severity": a.severity} for a in allergies],
         "symptoms": [
-            {"meal": h.meal_title, "digestion": h.digestion_status, "symptoms": h.symptoms or []}
+            {"meal": h.meal_title, "digestion": h.digestion_status, "symptoms": h.symptoms or [],
+             "energy": h.energy_level, "blood_sugar_status": h.blood_sugar_status, "notes": h.feedback_notes}
             for h in health
-            if h.symptoms or h.digestion_status not in ("Normal", "Great")
         ][:10],
     }
 
 
+def _plan_dto(plan: WeeklyPlanRecord) -> WeeklyPlanDto:
+    return WeeklyPlanDto(
+        id=plan.id,
+        week_start_date=plan.week_start_date,
+        summary=plan.summary,
+        is_active=plan.is_active,
+        stage=plan.stage,
+        meals=[PlannedMealDto.model_validate(meal) for meal in plan.meals],
+        groceries=[GroceryItemDto.model_validate(item) for item in plan.groceries],
+    )
+
+
 def _save_plan(db: Session, user: User, plan_dto: WeeklyPlanDto) -> WeeklyPlanDto:
+    if any(item.is_purchased for item in plan_dto.groceries):
+        raise HTTPException(status_code=409, detail="Save unchecked groceries, then check each purchase by ID.")
     db.query(WeeklyPlanRecord).filter(
         WeeklyPlanRecord.user_id == user.id
     ).update({"is_active": False})
@@ -124,6 +177,7 @@ def _save_plan(db: Session, user: User, plan_dto: WeeklyPlanDto) -> WeeklyPlanDt
         week_start_date=plan_dto.week_start_date,
         summary=plan_dto.summary,
         is_active=True,
+        stage=plan_dto.stage,
     )
     db.add(plan)
     db.flush()
@@ -164,14 +218,106 @@ def _save_plan(db: Session, user: User, plan_dto: WeeklyPlanDto) -> WeeklyPlanDt
     db.commit()
     db.refresh(plan)
 
-    return WeeklyPlanDto(
-        id=plan.id,
-        week_start_date=plan.week_start_date,
-        summary=plan.summary,
-        is_active=plan.is_active,
-        meals=[PlannedMealDto.model_validate(meal) for meal in plan.meals],
-        groceries=[GroceryItemDto.model_validate(item) for item in plan.groceries],
-    )
+    return _plan_dto(plan)
+
+
+def _lock_inventory(db: Session, user: User) -> None:
+    db.query(User).filter(User.id == user.id).update({User.id: User.id}, synchronize_session=False)
+
+
+def _persona_record(db: Session, user: User) -> UserPersona:
+    persona = db.query(UserPersona).filter(UserPersona.user_id == user.id).first()
+    if persona is None:
+        persona = UserPersona(user_id=user.id, source_revision=0, generation_attempt=0, status="stale")
+        db.add(persona)
+        db.flush()
+    return persona
+
+
+def _mark_persona_changed(db: Session, user: User) -> None:
+    persona = _persona_record(db, user)
+    persona.source_revision += 1
+    persona.status = "updating"
+    persona.error = None
+
+
+def _refresh_persona(db: Session, user: User, force: bool = False) -> None:
+    user_id = user.id
+    with _persona_locks_guard:
+        lock = _persona_locks.setdefault(user_id, threading.Lock())
+    lock.acquire()
+    try:
+        while True:
+            _lock_inventory(db, user)
+            persona = _persona_record(db, user)
+            if not force and persona.status == "ready" and persona.generated_revision == persona.source_revision:
+                db.rollback()
+                return
+            force = False
+            persona.generation_attempt += 1
+            persona.status = "updating"
+            persona.error = None
+            revision, attempt = persona.source_revision, persona.generation_attempt
+            preferences = db.query(UserPreference).filter(UserPreference.user_id == user_id).first()
+            snapshot = SimpleNamespace(**UserPreferencesDto.model_validate(preferences).model_dump()) if preferences else SimpleNamespace(**UserPreferencesDto().model_dump())
+            history = build_history_context(**_load_history(db, user, backfill=False))
+            if persona.summary:
+                history += "\nPrevious generated persona (baseline only): " + json.dumps(persona.summary)
+            feedback = [row.text for row in db.query(PersonaFeedback).filter(PersonaFeedback.user_id == user_id).order_by(PersonaFeedback.id.desc()).limit(20).all()]
+            db.commit()
+            try:
+                result = generate_persona(snapshot, history, feedback)
+                values = {"summary": result.model_dump(exclude_unset=True), "status": "ready", "error": None,
+                          "generated_revision": revision, "updated_at": int(time.time() * 1000)}
+            except Exception:
+                values = {"status": "error", "error": "Persona generation failed. Please retry."}
+            changed = db.query(UserPersona).filter(
+                UserPersona.user_id == user_id, UserPersona.source_revision == revision,
+                UserPersona.generation_attempt == attempt,
+            ).update(values, synchronize_session=False)
+            db.commit()
+            if changed:
+                return
+            db.expire_all()
+            current = db.query(UserPersona).filter(UserPersona.user_id == user_id).first()
+            if current is None or current.generation_attempt != attempt:
+                return
+            db.rollback()
+    finally:
+        lock.release()
+
+
+def _usable_persona(db: Session, user: User):
+    persona = db.query(UserPersona).filter(UserPersona.user_id == user.id).first()
+    if persona and persona.status == "ready" and persona.generated_revision == persona.source_revision:
+        return persona.summary
+    return None
+
+
+def _purchase(db: Session, user: User, item: GroceryItemRecord, request: GroceryPurchaseRequest) -> None:
+    if request.is_purchased and not item.transferred_to_pantry:
+        matches = db.query(PantryItemRecord).filter(
+            PantryItemRecord.user_id == user.id,
+            func.lower(func.trim(PantryItemRecord.name)) == item.name.strip().lower(),
+        ).all()
+        if len(matches) > 1:
+            raise HTTPException(status_code=409, detail={"code": "duplicate_pantry_items", "message": "Resolve duplicate pantry entries first."})
+        if matches:
+            existing = matches[0]
+            if (request.final_quantity is None or request.pantry_item_id != existing.id
+                    or request.pantry_version != existing.version or request.purchase_quantity != item.quantity):
+                raise HTTPException(status_code=409, detail={
+                    "code": "pantry_confirmation_required", "pantry_item": PantryItemDto.model_validate(existing).model_dump(),
+                    "purchase_quantity": item.quantity,
+                })
+            existing.quantity = request.final_quantity
+            existing.version += 1
+        elif request.pantry_item_id is not None or request.pantry_version is not None:
+            raise HTTPException(status_code=409, detail={"code": "pantry_changed", "message": "Pantry item no longer exists; retry purchase."})
+        else:
+            db.add(PantryItemRecord(user_id=user.id, name=item.name.strip(), quantity=item.quantity, category=item.category))
+        item.transferred_to_pantry = True
+    item.is_purchased = request.is_purchased
 
 @router.post("/auth/verify", response_model=UserResponse)
 def verify_auth_token(req: TokenVerificationRequest, db: Session = Depends(get_db)):
@@ -198,15 +344,12 @@ def update_user_preferences(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    _lock_inventory(db, user)
     pref = db.query(UserPreference).filter(UserPreference.user_id == user.id).first()
     if not pref:
         pref = UserPreference(user_id=user.id)
         db.add(pref)
 
-    pref.primary_goal = pref_dto.primary_goal
-    pref.native_cuisine = pref_dto.native_cuisine
-    pref.staple_foods = pref_dto.staple_foods
-    pref.breakfast_preferences = pref_dto.breakfast_preferences
     incoming_timestamp = pref_dto.updated_at or int(time.time() * 1000)
 
     # Timestamp consistency: only overwrite if incoming timestamp is newer or equal
@@ -222,11 +365,51 @@ def update_user_preferences(
     pref.custom_notes = pref_dto.custom_notes
     pref.daily_calories = pref_dto.daily_calories
     pref.venue_search_area = pref_dto.venue_search_area.strip()
+    pref.max_grocery_items = pref_dto.max_grocery_items
     pref.updated_at = incoming_timestamp
 
+    _mark_persona_changed(db, user)
+
     db.commit()
+    _refresh_persona(db, user)
     db.refresh(pref)
     return pref
+
+
+@router.get("/user/persona", response_model=PersonaDto)
+def get_persona(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    persona = db.query(UserPersona).filter(UserPersona.user_id == user.id).first()
+    preferences = db.query(UserPreference).filter(UserPreference.user_id == user.id).first()
+    limit = persona_setting(_usable_persona(db, user), preferences, "max_grocery_items")
+    if persona is None:
+        return PersonaDto(status="stale", source_revision=0, effective_max_grocery_items=limit)
+    return PersonaDto.model_validate(persona).model_copy(update={"effective_max_grocery_items": limit})
+
+
+@router.post("/user/persona/feedback", response_model=PersonaDto)
+def submit_persona_feedback(request: PersonaFeedbackRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    text = request.text.strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="Feedback cannot be blank.")
+    _lock_inventory(db, user)
+    db.add(PersonaFeedback(user_id=user.id, text=text))
+    _mark_persona_changed(db, user)
+    db.commit()
+    _refresh_persona(db, user)
+    db.expire_all()
+    return db.query(UserPersona).filter(UserPersona.user_id == user.id).one()
+
+
+@router.get("/user/persona/feedback", response_model=list[PersonaFeedbackDto])
+def list_persona_feedback(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return db.query(PersonaFeedback).filter(PersonaFeedback.user_id == user.id).order_by(PersonaFeedback.id.desc()).limit(100).all()
+
+
+@router.post("/user/persona/retry", response_model=PersonaDto)
+def retry_persona(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _refresh_persona(db, user, force=True)
+    db.expire_all()
+    return db.query(UserPersona).filter(UserPersona.user_id == user.id).one()
 
 
 @router.get("/pantry", response_model=list[PantryItemDto])
@@ -236,12 +419,28 @@ def list_pantry(user: User = Depends(get_current_user), db: Session = Depends(ge
     ).order_by(PantryItemRecord.category.asc(), PantryItemRecord.name.asc()).all()
 
 
+@router.post("/meal-ideas", response_model=MealIdeaDto)
+def create_meal_idea(request: MealIdeaRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    pantry = _pantry_dtos(db, user)
+    if not pantry:
+        raise HTTPException(status_code=400, detail={"code": "empty_pantry", "message": "Add ingredients to your pantry before requesting a meal idea.", "pantry_path": "/pantry", "shopping_path": "/groceries"})
+    preferences = db.query(UserPreference).filter(UserPreference.user_id == user.id).first()
+    if preferences is None:
+        preferences = SimpleNamespace(**UserPreferencesDto().model_dump())
+    history = build_history_context(**_load_history(db, user, backfill=False))
+    try:
+        return generate_meal_idea(preferences, pantry, history, request, _usable_persona(db, user))
+    except PlanGenerationError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @router.post("/pantry", response_model=PantryItemDto, status_code=201)
 def add_pantry_item(
     item: PantryItemCreate,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    _lock_inventory(db, user)
     existing = db.query(PantryItemRecord).filter(
         PantryItemRecord.user_id == user.id,
         PantryItemRecord.name.ilike(item.name.strip()),
@@ -250,6 +449,7 @@ def add_pantry_item(
         existing.quantity = item.quantity
         existing.category = item.category
         existing.notes = item.notes
+        existing.version += 1
         db.commit()
         db.refresh(existing)
         return PantryItemDto.model_validate(existing)
@@ -269,6 +469,7 @@ def update_pantry_item(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    _lock_inventory(db, user)
     record = db.query(PantryItemRecord).filter(
         PantryItemRecord.id == item_id,
         PantryItemRecord.user_id == user.id,
@@ -277,6 +478,7 @@ def update_pantry_item(
         raise HTTPException(status_code=404, detail="Pantry item not found")
     for field, value in update.model_dump(exclude_unset=True).items():
         setattr(record, field, value.strip() if field == "name" and value is not None else value)
+    record.version += 1
     db.commit()
     db.refresh(record)
     return PantryItemDto.model_validate(record)
@@ -288,6 +490,7 @@ def delete_pantry_item(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    _lock_inventory(db, user)
     record = db.query(PantryItemRecord).filter(
         PantryItemRecord.id == item_id,
         PantryItemRecord.user_id == user.id,
@@ -341,17 +544,7 @@ def get_current_weekly_plan(
     if not plan:
         raise HTTPException(status_code=404, detail="No active plan found for user")
 
-    meals_dto = [PlannedMealDto.model_validate(m) for m in plan.meals]
-    groceries_dto = [GroceryItemDto.model_validate(g) for g in plan.groceries]
-
-    return WeeklyPlanDto(
-        id=plan.id,
-        week_start_date=plan.week_start_date,
-        summary=plan.summary,
-        is_active=plan.is_active,
-        meals=meals_dto,
-        groceries=groceries_dto
-    )
+    return _plan_dto(plan)
 
 
 @router.post("/plans/generate", response_model=WeeklyPlanDto)
@@ -375,15 +568,8 @@ def generate_current_weekly_plan(
             WeeklyPlanRecord.week_start_date <= week_start + 86400000,
         ).order_by(WeeklyPlanRecord.week_start_date.desc()).first()
 
-        if existing and existing.meals:
-            return WeeklyPlanDto(
-                id=existing.id,
-                week_start_date=existing.week_start_date,
-                summary=existing.summary,
-                is_active=existing.is_active,
-                meals=[PlannedMealDto.model_validate(meal) for meal in existing.meals],
-                groceries=[GroceryItemDto.model_validate(item) for item in existing.groceries],
-            )
+        if existing:
+            return _plan_dto(existing)
 
     preferences = db.query(UserPreference).filter(UserPreference.user_id == user.id).first()
     if not preferences:
@@ -391,28 +577,83 @@ def generate_current_weekly_plan(
         db.add(preferences)
         db.flush()
 
-    pantry_records = db.query(PantryItemRecord).filter(PantryItemRecord.user_id == user.id).all()
-    pantry_dtos = [PantryItemDto.model_validate(p) for p in pantry_records]
-
+    pantry_dtos = _pantry_dtos(db, user)
     try:
-        import inspect
-        sig = inspect.signature(generate_weekly_plan)
-        if "pantry_items" in sig.parameters:
-            plan = generate_weekly_plan(
-                preferences,
-                week_start,
-                build_history_context(**_load_history(db, user)),
-                pantry_items=pantry_dtos
-            )
-        else:
-            plan = generate_weekly_plan(
-                preferences,
-                week_start,
-                build_history_context(**_load_history(db, user))
-            )
+        summary, groceries = generate_grocery_basket(
+            preferences, build_history_context(**_load_history(db, user)), pantry_dtos, _usable_persona(db, user)
+        )
     except PlanGenerationError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return _save_plan(db, user, plan)
+    return _save_plan(db, user, WeeklyPlanDto(
+        week_start_date=week_start, summary=summary, stage="GROCERIES", groceries=groceries,
+    ))
+
+
+def _pantry_dtos(db: Session, user: User) -> list[PantryItemDto]:
+    records = db.query(PantryItemRecord).filter(PantryItemRecord.user_id == user.id).all()
+    return [PantryItemDto.model_validate(record) for record in records]
+
+
+def _inventory_budget(db: Session, user: User):
+    plan = db.query(WeeklyPlanRecord).filter(
+        WeeklyPlanRecord.user_id == user.id, WeeklyPlanRecord.is_active.is_(True),
+    ).order_by(WeeklyPlanRecord.week_start_date.desc()).first()
+    preferences = db.query(UserPreference).filter(UserPreference.user_id == user.id).first()
+    limit = persona_setting(_usable_persona(db, user), preferences, "max_grocery_items") or DEFAULT_BASKET_SIZE
+    return inventory_budget(plan.groceries if plan else [], limit)
+
+
+@router.get("/inventory/budget")
+def get_inventory_budget(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return _inventory_budget(db, user)
+
+
+@router.post("/plans/current/plan-meals", response_model=WeeklyPlanDto)
+def plan_meals_from_current_groceries(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    plan = db.query(WeeklyPlanRecord).filter(
+        WeeklyPlanRecord.user_id == user.id,
+        WeeklyPlanRecord.is_active.is_(True),
+    ).order_by(WeeklyPlanRecord.week_start_date.desc()).first()
+    if not plan:
+        raise HTTPException(status_code=404, detail="No active plan found. Build a grocery list first.")
+    if not plan.groceries:
+        raise HTTPException(status_code=400, detail="Add items to your grocery list before planning meals.")
+
+    preferences = db.query(UserPreference).filter(UserPreference.user_id == user.id).first()
+    if not preferences:
+        preferences = UserPreference(user_id=user.id)
+    try:
+        summary, meals = plan_meals_from_groceries(
+            preferences,
+            [GroceryItemDto.model_validate(item) for item in plan.groceries],
+            build_history_context(**_load_history(db, user)),
+            _pantry_dtos(db, user),
+            _usable_persona(db, user),
+        )
+    except PlanGenerationError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    db.query(PlannedMealRecord).filter(PlannedMealRecord.weekly_plan_id == plan.id).delete()
+    plan.meals = [
+        PlannedMealRecord(
+            day_of_week=meal.day_of_week, meal_type=meal.meal_type.upper(), title=meal.title,
+            description=meal.description, ingredients=meal.ingredients, instructions=meal.instructions,
+            prep_time_minutes=meal.prep_time_minutes, cook_time_minutes=meal.cook_time_minutes,
+            servings=meal.servings, estimated_calories=meal.estimated_calories,
+            estimated_sugar_grams=meal.estimated_sugar_grams, estimated_protein_grams=meal.estimated_protein_grams,
+            estimated_carbs_grams=meal.estimated_carbs_grams, estimated_fat_grams=meal.estimated_fat_grams,
+            rationale=meal.rationale,
+        )
+        for meal in meals
+    ]
+    plan.summary = summary
+    plan.stage = "PLANNED"
+    db.commit()
+    db.refresh(plan)
+    return _plan_dto(plan)
 
 
 @router.post(
@@ -443,9 +684,10 @@ def suggest_eating_out_for_meal(
         raise HTTPException(status_code=404, detail="Meal not found")
 
     preferences = db.query(UserPreference).filter(UserPreference.user_id == user.id).first()
-    search_area = preferences.venue_search_area.strip() if preferences else ""
+    persona = _usable_persona(db, user)
+    search_area = persona_setting(persona, preferences, "venue_search_area") or ""
     if not search_area:
-        raise HTTPException(status_code=400, detail="Set a city or ZIP code in preferences to find nearby restaurants.")
+        raise HTTPException(status_code=400, detail="Add a city or ZIP code to your food persona to find nearby restaurants.")
     if not preferences:
         preferences = UserPreference(user_id=user.id)
 
@@ -455,7 +697,7 @@ def suggest_eating_out_for_meal(
     ).all()]
     try:
         places = search_places(meal.title, meal.description, search_area, request.limit)
-        venues = make_order_ideas(meal, preferences, allergies, places)
+        venues = make_order_ideas(meal, preferences, allergies, places, persona)
     except PlacesSearchError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     except PlanGenerationError as exc:
@@ -490,8 +732,63 @@ def add_grocery_item(
     return GroceryItemDto.model_validate(record)
 
 
+@router.delete("/plans/current/groceries/checked")
+def clear_checked_groceries(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _lock_inventory(db, user)
+    plan = db.query(WeeklyPlanRecord).filter(
+        WeeklyPlanRecord.user_id == user.id,
+        WeeklyPlanRecord.is_active.is_(True),
+    ).order_by(WeeklyPlanRecord.week_start_date.desc()).first()
+    if not plan:
+        raise HTTPException(status_code=404, detail="No active plan found")
+    items = db.query(GroceryItemRecord).filter(
+        GroceryItemRecord.weekly_plan_id == plan.id,
+        GroceryItemRecord.is_purchased.is_(True),
+    ).all()
+    removed_ids = [item.id for item in items]
+    for item in items:
+        db.delete(item)
+    db.commit()
+    return {"removed_ids": removed_ids}
+
+
 @router.patch("/plans/current/groceries", response_model=GroceryItemDto)
 def update_current_grocery_item(
+    update: CurrentGroceryUpdate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _lock_inventory(db, user)
+    plan = db.query(WeeklyPlanRecord).filter(
+        WeeklyPlanRecord.user_id == user.id,
+        WeeklyPlanRecord.is_active.is_(True),
+    ).first()
+    if not plan:
+        raise HTTPException(status_code=404, detail="No active plan found")
+    items = db.query(GroceryItemRecord).filter(
+        GroceryItemRecord.weekly_plan_id == plan.id,
+        GroceryItemRecord.name == update.name,
+        GroceryItemRecord.category == update.category,
+    ).all()
+    if not items:
+        raise HTTPException(status_code=404, detail="Grocery item not found")
+    if len(items) != 1:
+        raise HTTPException(status_code=409, detail="Ambiguous grocery name; use the grocery ID.")
+    item = items[0]
+    if update.quantity is not None:
+        item.quantity = update.quantity
+    if update.is_purchased is not None:
+        _purchase(db, user, item, GroceryPurchaseRequest(**update.model_dump()))
+    db.commit()
+    db.refresh(item)
+    return GroceryItemDto.model_validate(item)
+
+
+@router.post("/plans/current/groceries/remove")
+def remove_current_grocery_item(
     update: CurrentGroceryUpdate,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -509,13 +806,9 @@ def update_current_grocery_item(
     ).first()
     if not item:
         raise HTTPException(status_code=404, detail="Grocery item not found")
-    if update.quantity is not None:
-        item.quantity = update.quantity
-    if update.is_purchased is not None:
-        item.is_purchased = update.is_purchased
+    db.delete(item)
     db.commit()
-    db.refresh(item)
-    return GroceryItemDto.model_validate(item)
+    return {"status": "success"}
 
 
 @router.patch("/groceries/{item_id}", response_model=GroceryItemDto)
@@ -525,14 +818,36 @@ def update_grocery_item(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    _lock_inventory(db, user)
     item = db.query(GroceryItemRecord).join(WeeklyPlanRecord).filter(
         GroceryItemRecord.id == item_id,
         WeeklyPlanRecord.user_id == user.id,
     ).first()
     if not item:
         raise HTTPException(status_code=404, detail="Grocery item not found")
-    for field, value in update.model_dump(exclude_unset=True).items():
+    for field, value in update.model_dump(exclude_unset=True, exclude={"is_purchased", "final_quantity", "pantry_item_id", "pantry_version", "purchase_quantity"}).items():
         setattr(item, field, value)
+    if update.is_purchased is not None:
+        _purchase(db, user, item, GroceryPurchaseRequest(**update.model_dump()))
+    db.commit()
+    db.refresh(item)
+    return GroceryItemDto.model_validate(item)
+
+
+@router.post("/groceries/{item_id}/purchase", response_model=GroceryItemDto)
+def purchase_grocery_item(
+    item_id: int,
+    request: GroceryPurchaseRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _lock_inventory(db, user)
+    item = db.query(GroceryItemRecord).join(WeeklyPlanRecord).filter(
+        GroceryItemRecord.id == item_id, WeeklyPlanRecord.user_id == user.id,
+    ).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Grocery item not found")
+    _purchase(db, user, item, request)
     db.commit()
     db.refresh(item)
     return GroceryItemDto.model_validate(item)

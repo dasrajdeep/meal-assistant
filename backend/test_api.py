@@ -16,78 +16,10 @@ from main import app
 from database import engine, Base, SessionLocal
 from models import (
     AllergyIntoleranceRecord, GroceryItemRecord, HealthLogRecord, MealLogRecord,
-    PantryItemRecord, PlannedMealRecord, User, UserPreference, WeeklyPlanRecord
+    PantryItemRecord, PlannedMealRecord, User, UserPreference, WeeklyPlanRecord, UserPersona, PersonaFeedback
 )
 
 class BackendApiTests(unittest.TestCase):
-
-    @staticmethod
-    def fake_mealdb():
-        """TheMealDB stand-in whose catalog holds one recipe per plan slot, all listed under the letter 'a'."""
-        slots = [(d, t) for d in range(7) for t in ("BREAKFAST", "LUNCH", "DINNER")]
-        meals = [
-            {"idMeal": str(i + 1), "strMeal": f"{t.title()} {d}", "strCategory": "Breakfast", "strArea": "British",
-             "strInstructions": "Cook it.", "strIngredient1": "oats", "strMeasure1": "1 cup"}
-            for i, (d, t) in enumerate(slots)
-        ] + [{"idMeal": "22", "strMeal": "Alt Lunch", "strCategory": "Beef", "strArea": "British",
-              "strInstructions": "Cook it.", "strIngredient1": "beef", "strMeasure1": "1 lb"}]
-
-        class Resp:
-            def __init__(self, found):
-                self.found = found
-
-            def raise_for_status(self):
-                return None
-
-            def json(self):
-                return {"meals": self.found or None}
-
-        return lambda url, params=None, **kwargs: Resp(meals if (params or {}).get("f") == "a" else [])
-
-    @staticmethod
-    def fake_openai(unfit=(), supplement=None):
-        """Routes OpenAI calls: suggestion, recipe summary, grocery and completion steps."""
-        calls = []
-
-        class Resp:
-            def __init__(self, payload):
-                self.payload = payload
-
-            def raise_for_status(self):
-                return None
-
-            def json(self):
-                return self.payload
-
-        def chat(content):
-            return Resp({"choices": [{"message": {"content": json.dumps(content)}}]})
-
-        def post(url, **kwargs):
-            calls.append((url, kwargs["json"]))
-            prompt = kwargs["json"]["messages"][1]["content"]
-            if "Step 1 of 3" in prompt:
-                import re
-                slots = json.loads(re.search(r"Required slots \(day_of_week, meal_type\): (\[.*\])", prompt).group(1))
-                types = ("BREAKFAST", "LUNCH", "DINNER")
-                # A recipe already tried is removed from the catalog in the prompt, so pick the alternate.
-                pick = lambda d, t: str(d * 3 + types.index(t) + 1)
-                return chat({"summary": "Test generated plan", "meals": [
-                    {"day_of_week": d, "meal_type": t,
-                     "meal_id": pick(d, t) if f"\n{pick(d, t)}|" in "\n" + prompt else "22"}
-                    for d, t in slots
-                ]})
-            if "Step 3 of 3" in prompt:
-                title = prompt.split("Recipe: ", 1)[1].split(" (", 1)[0]
-                return chat({
-                    "fits_restrictions": title not in unfit, "description": "Summary", "instructions": ["Cook"],
-                    "servings": 1, "estimated_calories": 300,
-                })
-            if "Complete this personalized" in prompt:
-                return chat(supplement)
-            return chat({"groceries": [{"name": "Oats", "quantity": "7 cups", "category": "Pantry"}]})
-
-        post.calls = calls
-        return post
 
     @classmethod
     def setUpClass(cls):
@@ -95,17 +27,18 @@ class BackendApiTests(unittest.TestCase):
         engine.echo = False
 
     def setUp(self):
-        import plan_generation
-        plan_generation._mealdb_catalog.update(loaded_at=0.0, meals={})
-        mealdb = patch("plan_generation.requests.get", side_effect=self.fake_mealdb())
-        mealdb.start()
-        self.addCleanup(mealdb.stop)
         self.client = TestClient(app)
+        network_patch = patch("requests.sessions.Session.request", side_effect=RuntimeError("outbound network disabled in tests"))
+        network_patch.start()
+        self.addCleanup(network_patch.stop)
+        persona_patch = patch("routers.api.generate_persona", side_effect=RuntimeError("mock provider unavailable"))
+        persona_patch.start()
+        self.addCleanup(persona_patch.stop)
         with SessionLocal() as db:
             for model in (
                 HealthLogRecord, MealLogRecord, AllergyIntoleranceRecord,
                 PantryItemRecord, GroceryItemRecord, PlannedMealRecord, WeeklyPlanRecord,
-                UserPreference, User
+                PersonaFeedback, UserPersona, UserPreference, User
             ):
                 db.query(model).delete()
             db.commit()
@@ -123,23 +56,639 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "healthy", "service": "mymeals-backend"})
 
+    def test_debug_capture_records_only_active_model_prompts(self):
+        import debug_prompts
+        import plan_generation as pg
+        from schemas import PersonaSummary
+
+        class FakeResponse:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"choices": [{"message": {"content": json.dumps({
+                    "food_preferences": ["Rice"], "routines": [], "uncertain_hypotheses": [],
+                })}}]}
+
+        debug_prompts.clear_prompts("debug-owner")
+        with patch("plan_generation.load_openai_api_key", return_value="secret-key"), patch("plan_generation.requests.post", return_value=FakeResponse()):
+            pg._request_openai_structured("private system", "private user", PersonaSummary, 100)
+            self.assertEqual(debug_prompts.get_prompts("debug-owner"), [])
+            token = debug_prompts.begin_capture("debug-owner", "/api/meal-ideas")
+            try:
+                pg._request_openai_structured("private system", "private user", PersonaSummary, 100)
+                pg._request_openai_json("other system", "other user", 100)
+            finally:
+                debug_prompts.end_capture(token)
+        records = debug_prompts.get_prompts("debug-owner")
+        self.assertEqual(len(records), 2)
+        self.assertEqual(records[0]["messages"], [{"role": "system", "content": "other system"}, {"role": "user", "content": "other user"}])
+        self.assertEqual(records[1]["messages"], [{"role": "system", "content": "private system"}, {"role": "user", "content": "private user"}])
+        self.assertNotIn("secret-key", json.dumps(records))
+        self.assertEqual(debug_prompts.get_prompts("other-user"), [])
+        debug_prompts.clear_prompts("debug-owner")
+
+    def test_debug_prompts_expire(self):
+        import debug_prompts
+
+        debug_prompts.clear_prompts("expiry-test")
+        token = debug_prompts.begin_capture("expiry-test", "/api/meal-ideas")
+        try:
+            with patch("debug_prompts.time", return_value=100):
+                debug_prompts.capture_prompt("gpt-4o", "system", "user")
+            with patch("debug_prompts.time", return_value=1899):
+                self.assertEqual(len(debug_prompts.get_prompts("expiry-test")), 1)
+            with patch("debug_prompts.time", return_value=1900):
+                self.assertEqual(debug_prompts.get_prompts("expiry-test"), [])
+        finally:
+            debug_prompts.end_capture(token)
+
+    def test_web_debug_prompts_are_opt_in_and_user_scoped(self):
+        import debug_prompts
+        from config import settings
+
+        owner = "mock-token-debug-owner@example.com"
+        other = "mock-token-debug-other@example.com"
+        debug_prompts.clear_prompts("mock-debug-owner@example.com")
+        debug_prompts.clear_prompts("mock-debug-other@example.com")
+        self.client.cookies.set("user_session", owner)
+        self.assertEqual(self.client.post("/api/pantry", json={"name": "Rice"}).status_code, 201)
+
+        class FakeResponse:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"choices": [{"message": {"content": json.dumps({
+                    "title": "Rice", "meal_type": "LUNCH", "summary": "Simple",
+                    "ingredients": [{"name": "Rice", "quantity": "1 cup"}], "instructions": ["Cook"],
+                    "estimated_calories": 200, "estimated_sugar_grams": 0, "estimated_protein_grams": 4,
+                    "estimated_carbs_grams": 40, "estimated_fat_grams": 1, "rationale": "Pantry",
+                })}}]}
+
+        headers = {"X-MyMeals-Debug": "1"}
+        with patch("plan_generation.load_openai_api_key", return_value="secret-key"), patch("plan_generation.requests.post", return_value=FakeResponse()) as post:
+            off = self.client.post("/api/meal-ideas", json={"meal_type": "LUNCH"})
+            self.assertEqual(off.status_code, 200, off.text)
+            self.assertEqual(self.client.get("/api/debug/prompts", headers=headers).json()["prompts"], [])
+            on = self.client.post("/api/meal-ideas", json={"meal_type": "LUNCH", "request": "Warm"}, headers=headers)
+            self.assertEqual(on.status_code, 200, on.text)
+            actual_messages = post.call_args.kwargs["json"]["messages"]
+
+        result = self.client.get("/api/debug/prompts", headers=headers)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.headers["cache-control"], "no-store")
+        self.assertEqual(result.json()["prompts"][0]["messages"], actual_messages)
+        self.assertNotIn("secret-key", result.text)
+        self.assertEqual(self.client.get("/api/debug/prompts").status_code, 403)
+        self.assertEqual(self.client.get("/api/debug/prompts", headers={**headers, "Origin": "https://untrusted.example"}).status_code, 403)
+        self.client.cookies.set("user_session", other)
+        self.assertEqual(self.client.get("/api/debug/prompts", headers=headers).json()["prompts"], [])
+        self.client.cookies.set("user_session", owner)
+        self.assertEqual(self.client.delete("/api/debug/prompts", headers=headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/debug/prompts", headers=headers).json()["prompts"], [])
+        with patch.object(settings, "ENV", "production"):
+            self.assertEqual(self.client.get("/api/debug/prompts", headers=headers).status_code, 404)
+        self.client.cookies.clear()
+        self.assertEqual(self.client.get("/api/debug/prompts", headers=headers).status_code, 401)
+
+    def test_clear_checked_groceries_preserves_pantry_and_other_lists(self):
+        owner = {"Authorization": "Bearer mock-token-clear-owner@example.com"}
+        other = {"Authorization": "Bearer mock-token-clear-other@example.com"}
+        archived = self.client.post("/api/plans", json={"week_start_date": 1, "groceries": [
+            {"name": "Archived", "category": "Pantry"}]}, headers=owner).json()
+        archived_id = archived["groceries"][0]["id"]
+        self.assertEqual(self.client.post(f"/api/groceries/{archived_id}/purchase", json={"is_purchased": True}, headers=owner).status_code, 200)
+        current = self.client.post("/api/plans", json={"week_start_date": 2, "groceries": [
+            {"name": "Rice", "quantity": "1 bag", "category": "Pantry"},
+            {"name": "Beans", "category": "Pantry"}]}, headers=owner).json()
+        rice_id = next(item["id"] for item in current["groceries"] if item["name"] == "Rice")
+        self.assertEqual(self.client.post(f"/api/groceries/{rice_id}/purchase", json={"is_purchased": True}, headers=owner).status_code, 200)
+        other_plan = self.client.post("/api/plans", json={"week_start_date": 2, "groceries": [
+            {"name": "Other", "category": "Pantry"}]}, headers=other).json()
+        other_id = other_plan["groceries"][0]["id"]
+        self.assertEqual(self.client.post(f"/api/groceries/{other_id}/purchase", json={"is_purchased": True}, headers=other).status_code, 200)
+        self.client.cookies.set("user_session", "mock-token-clear-owner@example.com")
+        self.assertIn('id="clear-checked"', self.client.get("/groceries").text)
+
+        cleared = self.client.delete("/api/plans/current/groceries/checked", headers=owner)
+        self.assertEqual(cleared.status_code, 200, cleared.text)
+        self.assertEqual(cleared.json()["removed_ids"], [rice_id])
+        self.assertEqual([item["name"] for item in self.client.get("/api/plans/current", headers=owner).json()["groceries"]], ["Beans"])
+        self.assertEqual({item["name"] for item in self.client.get("/api/pantry", headers=owner).json()}, {"Archived", "Rice"})
+        self.assertEqual(self.client.get("/api/plans/current", headers=other).json()["groceries"][0]["id"], other_id)
+        with SessionLocal() as db:
+            self.assertIsNotNone(db.get(GroceryItemRecord, archived_id))
+        self.assertNotIn('id="clear-checked"', self.client.get("/groceries").text)
+        self.assertEqual(self.client.delete("/api/plans/current/groceries/checked", headers=owner).json()["removed_ids"], [])
+        self.client.cookies.clear()
+        self.assertEqual(self.client.delete("/api/plans/current/groceries/checked").status_code, 401)
+
+    def test_purchase_transfers_to_pantry_once(self):
+        headers = {"Authorization": "Bearer mock-token-transfer@example.com"}
+        plan = self.client.post("/api/plans", json={
+            "week_start_date": 1,
+            "groceries": [{"name": "Rice", "quantity": "1 bag", "category": "Pantry"}],
+        }, headers=headers).json()
+        item_id = plan["groceries"][0]["id"]
+        for checked in (True, False, True):
+            response = self.client.patch(f"/api/groceries/{item_id}", json={"is_purchased": checked}, headers=headers)
+            self.assertEqual(response.status_code, 200, response.text)
+        pantry = self.client.get("/api/pantry", headers=headers).json()
+        self.assertEqual([(item["name"], item["quantity"]) for item in pantry], [("Rice", "1 bag")])
+
+    def test_inventory_migration_preserves_checked_history(self):
+        from sqlalchemy import create_engine, text
+        from main import migrate_inventory
+        legacy = create_engine("sqlite:///:memory:")
+        with legacy.begin() as connection:
+            connection.execute(text("CREATE TABLE grocery_items (id INTEGER PRIMARY KEY, is_purchased BOOLEAN)"))
+            connection.execute(text("CREATE TABLE pantry_items (id INTEGER PRIMARY KEY)"))
+            connection.execute(text("INSERT INTO grocery_items VALUES (1, 1), (2, 0)"))
+            connection.execute(text("INSERT INTO pantry_items VALUES (1)"))
+        migrate_inventory(legacy)
+        migrate_inventory(legacy)
+        with legacy.connect() as connection:
+            self.assertEqual(connection.execute(text("SELECT transferred_to_pantry FROM grocery_items ORDER BY id")).scalars().all(), [1, 0])
+            self.assertEqual(connection.execute(text("SELECT version FROM pantry_items")).scalar_one(), 1)
+        legacy.dispose()
+
+    def test_purchase_duplicate_requires_current_version_and_is_scoped(self):
+        headers = {"Authorization": "Bearer mock-token-conflict@example.com"}
+        other = {"Authorization": "Bearer mock-token-other@example.com"}
+        pantry = self.client.post("/api/pantry", json={"name": "Rice", "quantity": "2 bags"}, headers=headers).json()
+        plan = self.client.post("/api/plans", json={"week_start_date": 1, "groceries": [
+            {"name": "rice", "quantity": "1 bag", "category": "Pantry"}]}, headers=headers).json()
+        item_id = plan["groceries"][0]["id"]
+        path = f"/api/groceries/{item_id}/purchase"
+        self.assertEqual(self.client.post(path, json={"is_purchased": True}, headers=other).status_code, 404)
+        conflict = self.client.post(path, json={"is_purchased": True}, headers=headers)
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(conflict.json()["detail"]["purchase_quantity"], "1 bag")
+        self.assertEqual(self.client.get("/api/plans/current", headers=headers).json()["groceries"][0]["is_purchased"], False)
+        self.client.patch(f"/api/pantry/{pantry['id']}", json={"quantity": "3 bags"}, headers=headers)
+        confirmation = {"is_purchased": True, "final_quantity": "4 bags", "pantry_item_id": pantry["id"], "pantry_version": pantry["version"], "purchase_quantity": "1 bag"}
+        stale = self.client.post(path, json=confirmation, headers=headers)
+        self.assertEqual(stale.status_code, 409)
+        confirmation["pantry_version"] = stale.json()["detail"]["pantry_item"]["version"]
+        self.assertEqual(self.client.post(path, json=confirmation, headers=headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/pantry", headers=headers).json()[0]["quantity"], "4 bags")
+        self.assertEqual(self.client.get("/api/pantry", headers=other).json(), [])
+        self.assertEqual(self.client.post("/api/plans", json={"week_start_date": 1, "groceries": [{"name": "Milk", "is_purchased": True}]}, headers=headers).status_code, 409)
+
+    def test_purchase_confirmation_detects_changed_grocery_quantity(self):
+        headers = {"Authorization": "Bearer mock-token-quantityrace@example.com"}
+        self.client.post("/api/pantry", json={"name": "Rice", "quantity": "2 bags"}, headers=headers)
+        plan = self.client.post("/api/plans", json={"week_start_date": 1, "groceries": [{"name": "Rice", "quantity": "1 bag"}]}, headers=headers).json()
+        item_id = plan["groceries"][0]["id"]
+        path = f"/api/groceries/{item_id}"
+        conflict = self.client.patch(path, json={"is_purchased": True}, headers=headers).json()["detail"]
+        self.client.patch(path, json={"quantity": "2 bags"}, headers=headers)
+        confirmation = {"is_purchased": True, "final_quantity": "3 bags", "pantry_item_id": conflict["pantry_item"]["id"],
+                        "pantry_version": conflict["pantry_item"]["version"], "purchase_quantity": conflict["purchase_quantity"]}
+        stale = self.client.patch(path, json=confirmation, headers=headers)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.json()["detail"]["purchase_quantity"], "2 bags")
+        self.assertEqual(self.client.get("/api/pantry", headers=headers).json()[0]["quantity"], "2 bags")
+
+    def test_plan_save_rejects_checked_imports_without_changing_inventory(self):
+        headers = {"Authorization": "Bearer mock-token-planimport@example.com"}
+        saved = self.client.post("/api/plans", json={"week_start_date": 1, "groceries": [
+            {"name": "Rice", "quantity": "1 bag"}]}, headers=headers)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        item_id = saved.json()["groceries"][0]["id"]
+        purchase = self.client.post(f"/api/groceries/{item_id}/purchase", json={"is_purchased": True}, headers=headers)
+        self.assertEqual(purchase.status_code, 200, purchase.text)
+        original_plan = self.client.get("/api/plans/current", headers=headers).json()
+        original_pantry = self.client.get("/api/pantry", headers=headers).json()
+
+        for transferred in (False, True):
+            with self.subTest(transferred=transferred):
+                imported = original_plan.copy()
+                imported["groceries"] = [dict(original_plan["groceries"][0], transferred_to_pantry=transferred)]
+                response = self.client.post("/api/plans", json=imported, headers=headers)
+                self.assertEqual(response.status_code, 409, response.text)
+                self.assertEqual(self.client.get("/api/plans/current", headers=headers).json(), original_plan)
+                self.assertEqual(self.client.get("/api/pantry", headers=headers).json(), original_pantry)
+
+        forged = self.client.post("/api/plans", json={"week_start_date": 2, "groceries": [
+            {"name": "Milk", "quantity": "1 carton", "transferred_to_pantry": True}]}, headers=headers)
+        self.assertEqual(forged.status_code, 200, forged.text)
+        item = forged.json()["groceries"][0]
+        self.assertFalse(item["transferred_to_pantry"])
+        checked = self.client.post(f"/api/groceries/{item['id']}/purchase", json={"is_purchased": True}, headers=headers)
+        self.assertEqual(checked.status_code, 200, checked.text)
+        self.assertEqual({item["name"] for item in self.client.get("/api/pantry", headers=headers).json()}, {"Rice", "Milk"})
+
+    def test_concurrent_checkoff_transfers_only_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        headers = {"Authorization": "Bearer mock-token-concurrent@example.com"}
+        plan = self.client.post("/api/plans", json={"week_start_date": 1, "groceries": [{"name": "Rice", "quantity": "1 bag"}]}, headers=headers).json()
+        path = f"/api/groceries/{plan['groceries'][0]['id']}/purchase"
+        barrier = Barrier(2)
+        def purchase():
+            barrier.wait(timeout=5)
+            with TestClient(app) as client:
+                return client.post(path, json={"is_purchased": True}, headers=headers).status_code
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            statuses = list(pool.map(lambda _: purchase(), range(2)))
+        self.assertEqual(statuses, [200, 200])
+        self.assertEqual([(item["name"], item["quantity"]) for item in self.client.get("/api/pantry", headers=headers).json()], [("Rice", "1 bag")])
+
+    def test_purchase_rolls_back_on_pantry_write_failure(self):
+        from sqlalchemy import event
+        from sqlalchemy.orm import Session
+        headers = {"Authorization": "Bearer mock-token-rollback@example.com"}
+        plan = self.client.post("/api/plans", json={"week_start_date": 1, "groceries": [{"name": "Rice", "quantity": "1 bag"}]}, headers=headers).json()
+        item_id = plan["groceries"][0]["id"]
+        def fail_pantry(session, flush_context, instances):
+            if any(isinstance(record, PantryItemRecord) for record in session.new):
+                raise RuntimeError("simulated pantry failure")
+        event.listen(Session, "before_flush", fail_pantry)
+        try:
+            with TestClient(app, raise_server_exceptions=False) as client:
+                response = client.post(f"/api/groceries/{item_id}/purchase", json={"is_purchased": True}, headers=headers)
+            self.assertEqual(response.status_code, 500)
+        finally:
+            event.remove(Session, "before_flush", fail_pantry)
+        item = self.client.get("/api/plans/current", headers=headers).json()["groceries"][0]
+        self.assertFalse(item["is_purchased"])
+        self.assertFalse(item["transferred_to_pantry"])
+        self.assertEqual(self.client.get("/api/pantry", headers=headers).json(), [])
+
+    def test_legacy_grocery_patch_requires_duplicate_confirmation(self):
+        headers = {"Authorization": "Bearer mock-token-legacycheck@example.com"}
+        self.client.post("/api/pantry", json={"name": "Rice", "quantity": "2 bags"}, headers=headers)
+        self.client.post("/api/plans", json={"week_start_date": 1, "groceries": [{"name": "Rice", "quantity": "1 bag"}]}, headers=headers)
+        result = self.client.patch("/api/plans/current/groceries", json={"name": "Rice", "category": "Pantry", "is_purchased": True}, headers=headers)
+        self.assertEqual(result.status_code, 409)
+        self.assertEqual(result.json()["detail"]["code"], "pantry_confirmation_required")
+        self.assertFalse(self.client.get("/api/plans/current", headers=headers).json()["groceries"][0]["is_purchased"])
+
+    def test_persona_failure_retry_and_owner_isolation(self):
+        from schemas import PersonaSummary
+        headers = {"Authorization": "Bearer mock-token-persona@example.com"}
+        other = {"Authorization": "Bearer mock-token-persona-other@example.com"}
+        summary = PersonaSummary(food_preferences=["Rice"], routines=["Lunch"], uncertain_hypotheses=[])
+        with patch("routers.api.generate_persona", return_value=summary):
+            self.assertEqual(self.client.put("/api/user/preferences", json={"custom_notes": "Original", "persona": {"food_preferences": ["injected"]}}, headers=headers).status_code, 200)
+        ready = self.client.get("/api/user/persona", headers=headers).json()
+        self.assertEqual(ready["status"], "ready")
+        self.assertEqual(ready["summary"]["food_preferences"], ["Rice"])
+        failed = self.client.post("/api/user/persona/feedback", json={"text": "More beans"}, headers=headers)
+        self.assertEqual(failed.status_code, 200)
+        self.assertEqual(failed.json()["status"], "error")
+        self.assertEqual(failed.json()["summary"], ready["summary"])
+        self.assertEqual(self.client.get("/api/user/preferences", headers=headers).json()["custom_notes"], "Original")
+        self.assertEqual(self.client.get("/api/user/persona/feedback", headers=headers).json()[0]["text"], "More beans")
+        self.assertEqual(self.client.get("/api/user/persona/feedback", headers=other).json(), [])
+        self.assertEqual(self.client.get("/api/user/persona", headers=other).json()["summary"], None)
+        self.assertEqual(self.client.put("/api/user/persona", json={"summary": {}}, headers=headers).status_code, 405)
+        with patch("routers.api.generate_persona", return_value=summary) as generate:
+            retried = self.client.post("/api/user/persona/retry", headers=headers)
+        self.assertEqual(retried.json()["status"], "ready")
+        self.assertEqual(generate.call_args.args[2], ["More beans"])
+
+    def test_persona_generation_includes_saved_details_and_latest_feedback(self):
+        from types import SimpleNamespace
+        import plan_generation as pg
+        from schemas import PersonaSummary
+
+        preferences = SimpleNamespace(primary_goal="Balanced", native_cuisine="Indian", staple_foods="Rice",
+                                      typical_ingredients="Lentils", custom_notes="Mild food", daily_calories=2200,
+                                      max_grocery_items=20, venue_search_area="Seattle")
+        summary = PersonaSummary(food_preferences=["Prefers spicy food"], routines=[], uncertain_hypotheses=[])
+        with patch("plan_generation._request_openai_structured", return_value=summary) as request:
+            self.assertEqual(pg.generate_persona(preferences, "Active allergies: peanuts", ["I now prefer spicy food"]), summary)
+        prompt = request.call_args.args[1]
+        for expected in ("Indian", "Rice", "Lentils", "2200", "20", "Seattle", "peanuts", "I now prefer spicy food", "supersede"):
+            self.assertIn(expected, prompt)
+
+    def test_preference_save_survives_failed_persona_refresh(self):
+        from schemas import PersonaSummary
+        headers = {"Authorization": "Bearer mock-token-preffailure@example.com"}
+        summary = PersonaSummary(food_preferences=["Earlier"], routines=[], uncertain_hypotheses=[])
+        with patch("routers.api.generate_persona", return_value=summary):
+            self.client.put("/api/user/preferences", json={"custom_notes": "Earlier"}, headers=headers)
+        response = self.client.put("/api/user/preferences", json={"custom_notes": "New preference"}, headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["custom_notes"], "New preference")
+        persona = self.client.get("/api/user/persona", headers=headers).json()
+        self.assertEqual(persona["status"], "error")
+        self.assertEqual(persona["summary"]["food_preferences"], ["Earlier"])
+        self.assertLess(persona["generated_revision"], persona["source_revision"])
+
+    def test_grocery_prompt_prioritizes_persona_and_allergies(self):
+        import plan_generation as pg
+        from schemas import PersonaSummary
+        headers = {"Authorization": "Bearer mock-token-basketpersona@example.com"}
+        self.client.post("/api/allergies", json={"allergen": "Sesame"}, headers=headers)
+        summary = PersonaSummary(food_preferences=["Likes grains"], routines=[], uncertain_hypotheses=[])
+        with patch("routers.api.generate_persona", return_value=summary):
+            self.client.put("/api/user/preferences", json={"custom_notes": "No sesame"}, headers=headers)
+        response = pg._BasketResponse(summary="List", groceries=[pg._BasketItem(name="Rice", quantity="1 bag", category="Pantry")])
+        with patch("plan_generation.load_openai_api_key", return_value="mock"), patch("plan_generation._request_openai_structured", return_value=response) as structured:
+            result = self.client.post("/api/plans/generate", json={"force_regenerate": True}, headers=headers)
+        self.assertEqual(result.status_code, 200, result.text)
+        prompt = structured.call_args.args[1]
+        self.assertIn("Likes grains", prompt)
+        self.assertIn("Sesame", prompt)
+        self.assertIn("No sesame", prompt)
+        self.assertIn("supersedes conflicting legacy food details", prompt)
+        self.assertIn("active allergies always override", prompt)
+
+    def test_persona_discards_response_for_old_revision(self):
+        from schemas import PersonaSummary
+        from routers.api import _mark_persona_changed
+        headers = {"Authorization": "Bearer mock-token-revision@example.com"}
+        results = []
+        def generate(preferences, history, feedback):
+            results.append(preferences.custom_notes)
+            if len(results) == 1:
+                with SessionLocal() as db:
+                    user = db.query(User).filter(User.email == "revision@example.com").one()
+                    pref = db.query(UserPreference).filter(UserPreference.user_id == user.id).one()
+                    pref.custom_notes = "Newer"
+                    _mark_persona_changed(db, user)
+                    db.commit()
+            return PersonaSummary(food_preferences=[preferences.custom_notes], routines=[], uncertain_hypotheses=[])
+        with patch("routers.api.generate_persona", side_effect=generate):
+            self.client.put("/api/user/preferences", json={"custom_notes": "Older"}, headers=headers)
+        persona = self.client.get("/api/user/persona", headers=headers).json()
+        self.assertEqual(results, ["Older", "Newer"])
+        self.assertEqual(persona["summary"]["food_preferences"], ["Newer"])
+        self.assertEqual(persona["source_revision"], persona["generated_revision"])
+
+    def test_meal_idea_uses_pantry_exact_matching_and_has_no_side_effects(self):
+        import plan_generation as pg
+        from schemas import MealIdeaDto, MealIdeaIngredient
+        headers = {"Authorization": "Bearer mock-token-ideas@example.com"}
+        self.assertEqual(self.client.post("/api/meal-ideas", json={"meal_type": "LUNCH"}, headers=headers).json()["detail"]["code"], "empty_pantry")
+        self.client.post("/api/pantry", json={"name": "Rice", "quantity": "1 bag"}, headers=headers)
+        self.client.post("/api/allergies", json={"allergen": "Peanuts"}, headers=headers)
+        self.client.post("/api/meal-logs", json={"title": "Old meal"}, headers=headers)
+        idea = MealIdeaDto(title="Rice bowl", meal_type="LUNCH", summary="Simple", ingredients=[{"name": "Rice", "quantity": "1 cup"}], instructions=["Cook"], estimated_calories=200, estimated_sugar_grams=0, estimated_protein_grams=4, estimated_carbs_grams=40, estimated_fat_grams=1, rationale="Pantry")
+        bad = idea.model_copy(update={"ingredients": [MealIdeaIngredient(name="Rice flour", quantity="1 cup")]})
+        with patch("plan_generation._request_openai_structured", side_effect=[bad, idea]) as structured:
+            response = self.client.post("/api/meal-ideas", json={"meal_type": "LUNCH", "request": "Warm"}, headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(structured.call_count, 2)
+        prompt = structured.call_args.args[1]
+        for value in ("Rice", "Peanuts", "Old meal", "Warm", "authoritative"):
+            self.assertIn(value.lower(), prompt.lower())
+        self.assertEqual(len(self.client.get("/api/meal-logs", headers=headers).json()), 1)
+        self.assertEqual(self.client.get("/api/pantry", headers=headers).json()[0]["quantity"], "1 bag")
+        with patch("plan_generation._request_openai_structured", return_value=bad) as structured:
+            self.assertEqual(self.client.post("/api/meal-ideas", json={"meal_type": "LUNCH"}, headers=headers).status_code, 502)
+        self.assertEqual(structured.call_count, 2)
+
+    def test_persona_and_idea_prompts_use_scoped_context_with_authority(self):
+        from schemas import PersonaSummary, MealIdeaDto
+        headers = {"Authorization": "Bearer mock-token-context@example.com"}
+        other = {"Authorization": "Bearer mock-token-context-other@example.com"}
+        self.client.post("/api/pantry", json={"name": "Rice"}, headers=headers)
+        self.client.post("/api/allergies", json={"allergen": "Sesame"}, headers=headers)
+        self.client.post("/api/health-logs", json={"feedback_notes": "User health note", "energy_level": 2}, headers=headers)
+        self.client.post("/api/meal-logs", json={"title": "Private other meal"}, headers=other)
+        persona = PersonaSummary(food_preferences=["Likes rice"], routines=[], uncertain_hypotheses=["Possibly prefers warm meals"])
+        with patch("routers.api.generate_persona", return_value=persona) as generate:
+            self.client.post("/api/user/persona/feedback", json={"text": "My note"}, headers=headers)
+        self.assertIn("User health note", generate.call_args.args[1])
+        self.assertNotIn("Private other meal", generate.call_args.args[1])
+        idea = MealIdeaDto(title="Rice", meal_type="DINNER", summary="Simple", ingredients=[{"name": "Rice", "quantity": "1 cup"}], instructions=["Cook"], estimated_calories=200, estimated_sugar_grams=0, estimated_protein_grams=4, estimated_carbs_grams=40, estimated_fat_grams=1, rationale="Pantry")
+        with patch("plan_generation._request_openai_structured", return_value=idea) as structured:
+            response = self.client.post("/api/meal-ideas", json={"meal_type": "DINNER"}, headers=headers)
+        self.assertEqual(response.status_code, 200)
+        prompt = structured.call_args.args[1]
+        self.assertIn("Likes rice", prompt)
+        self.assertIn("Sesame", prompt)
+        self.assertIn("User health note", prompt)
+        self.assertIn("Active allergies are authoritative over the persona", prompt)
+        self.assertIn("persona supersedes", prompt)
+        self.assertNotIn("Private other meal", prompt)
+
+    def test_persona_settings_feedback_reaches_consumers_and_failed_refresh_falls_back(self):
+        import plan_generation as pg
+        from schemas import PersonaSummary
+
+        token = "mock-token-personasettings@example.com"
+        headers = {"Authorization": f"Bearer {token}"}
+        old = PersonaSummary(food_preferences=["Mild food"], routines=[], uncertain_hypotheses=[])
+        current = PersonaSummary(food_preferences=["Spicy food"], routines=[], uncertain_hypotheses=[],
+                                 max_grocery_items=5, venue_search_area="Portland, OR")
+        with patch("routers.api.generate_persona", return_value=old):
+            self.client.put("/api/user/preferences", json={"custom_notes": "Mild food", "max_grocery_items": 12,
+                                                          "venue_search_area": "Seattle, WA"}, headers=headers)
+        self.client.post("/api/allergies", json={"allergen": "Sesame"}, headers=headers)
+        with patch("routers.api.generate_persona", return_value=current) as generate:
+            self.client.post("/api/user/persona/feedback", json={"text": "Prefer spicy food"}, headers=headers)
+            ready = self.client.post("/api/user/persona/feedback", json={"text": "Limit groceries to 5; search Portland, OR"}, headers=headers)
+        self.assertEqual(generate.call_args.args[2], ["Limit groceries to 5; search Portland, OR", "Prefer spicy food"])
+        self.assertIn('Previous generated persona (baseline only)', generate.call_args.args[1])
+        self.assertIn('Spicy food', generate.call_args.args[1])
+        self.assertEqual(ready.json()["summary"]["max_grocery_items"], 5)
+        self.assertEqual(ready.json()["summary"]["venue_search_area"], "Portland, OR")
+        self.assertEqual(self.client.get("/api/user/persona", headers=headers).json()["effective_max_grocery_items"], 5)
+
+        basket = pg._BasketResponse(summary="List", groceries=[
+            pg._BasketItem(name=f"Item {number}", quantity="1", category="Pantry") for number in range(8)
+        ])
+        with patch("plan_generation.load_openai_api_key", return_value="mock"), patch("plan_generation._request_openai_structured", return_value=basket) as structured:
+            response = self.client.post("/api/plans/generate", json={"force_regenerate": True}, headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(response.json()["groceries"]), 8)
+        prompt = structured.call_args.args[1]
+        for expected in ("limit of 5 distinct items", "Pantry", "Spices", "Spicy food", "Mild food", "Sesame", "supersedes", "active allergies always override"):
+            self.assertIn(expected, prompt)
+        self.client.cookies.set("user_session", token)
+        self.assertIn("limit 5", self.client.get("/groceries").text)
+
+        self.client.post("/api/plans", json={"week_start_date": 1, "meals": [
+            {"day_of_week": 1, "meal_type": "DINNER", "title": "Rice"}]}, headers=headers)
+        with patch("routers.api.search_places", return_value=[]) as search, patch("routers.api.make_order_ideas", return_value=[]) as ideas:
+            response = self.client.post("/api/plans/current/meals/1/dinner/eating-out", json={}, headers=headers)
+        self.assertEqual(response.json()["search_area"], "Portland, OR")
+        self.assertEqual(search.call_args.args[2], "Portland, OR")
+        self.assertEqual(ideas.call_args.args[2], ["Sesame"])
+        self.assertEqual(ideas.call_args.args[4]["food_preferences"], ["Spicy food"])
+
+        failed = self.client.post("/api/user/persona/feedback", json={"text": "Another note"}, headers=headers)
+        self.assertEqual(failed.json()["status"], "error")
+        self.assertEqual(failed.json()["summary"]["max_grocery_items"], 5)
+        self.assertEqual(self.client.get("/api/user/persona", headers=headers).json()["effective_max_grocery_items"], 12)
+        self.assertIn("limit 12", self.client.get("/groceries").text)
+        with patch("routers.api.search_places", return_value=[]) as search, patch("routers.api.make_order_ideas", return_value=[]):
+            response = self.client.post("/api/plans/current/meals/1/dinner/eating-out", json={}, headers=headers)
+        self.assertEqual(response.json()["search_area"], "Seattle, WA")
+        self.assertEqual(search.call_args.args[2], "Seattle, WA")
+        preferences = self.client.get("/api/user/preferences", headers=headers).json()
+        self.assertEqual((preferences["custom_notes"], preferences["max_grocery_items"], preferences["venue_search_area"]),
+                         ("Mild food", 12, "Seattle, WA"))
+        self.assertEqual(len(self.client.get("/api/user/persona/feedback", headers=headers).json()), 3)
+        self.assertEqual([item["allergen"] for item in self.client.get("/api/allergies", headers=headers).json()], ["Sesame"])
+
+    def test_persona_summary_legacy_api_and_setting_validation(self):
+        from pydantic import ValidationError
+        from schemas import PersonaSummary
+        from plan_generation import persona_setting
+        from types import SimpleNamespace
+
+        headers = {"Authorization": "Bearer mock-token-legacy-persona@example.com"}
+        self.client.put("/api/user/preferences", json={"max_grocery_items": 15, "venue_search_area": "Seattle"}, headers=headers)
+        with SessionLocal() as db:
+            user = db.query(User).filter(User.email == "legacy-persona@example.com").one()
+            record = db.query(UserPersona).filter(UserPersona.user_id == user.id).one()
+            record.summary = {"food_preferences": ["Rice"], "routines": [], "uncertain_hypotheses": []}
+            record.status = "ready"
+            record.generated_revision = record.source_revision
+            db.commit()
+        summary = self.client.get("/api/user/persona", headers=headers).json()["summary"]
+        self.assertEqual(summary["food_preferences"], ["Rice"])
+        self.assertIsNone(summary["max_grocery_items"])
+        self.assertIsNone(summary["venue_search_area"])
+        self.client.cookies.set("user_session", "mock-token-legacy-persona@example.com")
+        self.assertIn("limit 15", self.client.get("/groceries").text)
+
+        legacy = SimpleNamespace(max_grocery_items=15, venue_search_area="Seattle")
+        for bad in (True, "5", 4, 201, 5.5):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValidationError):
+                    PersonaSummary(food_preferences=[], routines=[], uncertain_hypotheses=[], max_grocery_items=bad)
+                self.assertEqual(persona_setting({"max_grocery_items": bad}, legacy, "max_grocery_items"), 15)
+        self.assertEqual(persona_setting({"venue_search_area": "x" * 256}, legacy, "venue_search_area"), "Seattle")
+        self.assertIsNone(persona_setting({"max_grocery_items": None}, legacy, "max_grocery_items"))
+        self.assertIsNone(persona_setting({"venue_search_area": None}, legacy, "venue_search_area"))
+        self.assertEqual(persona_setting({"venue_search_area": "  Portland  "}, legacy, "venue_search_area"), "Portland")
+
+    def test_persona_explicit_clear_and_revision_mismatch(self):
+        import plan_generation as pg
+        from schemas import PersonaSummary
+
+        token = "mock-token-personaclear@example.com"
+        headers = {"Authorization": f"Bearer {token}"}
+        self.client.put("/api/user/preferences", json={"max_grocery_items": 5, "venue_search_area": "Seattle"}, headers=headers)
+        cleared = PersonaSummary(food_preferences=[], routines=[], uncertain_hypotheses=[],
+                                 max_grocery_items=None, venue_search_area=None)
+        with patch("routers.api.generate_persona", return_value=cleared):
+            self.client.post("/api/user/persona/feedback", json={"text": "Clear my limit and search area"}, headers=headers)
+        self.assertIsNone(self.client.get("/api/user/persona", headers=headers).json()["effective_max_grocery_items"])
+        basket = pg._BasketResponse(summary="List", groceries=[
+            pg._BasketItem(name=f"Item {number}", quantity="1", category="Pantry") for number in range(8)
+        ])
+        with patch("plan_generation.load_openai_api_key", return_value="mock"), patch("plan_generation._request_openai_structured", return_value=basket):
+            response = self.client.post("/api/plans/generate", json={"force_regenerate": True}, headers=headers)
+        self.assertEqual(len(response.json()["groceries"]), 8)
+        self.client.cookies.set("user_session", token)
+        self.assertNotIn("limit 5", self.client.get("/groceries").text)
+        self.client.post("/api/plans", json={"week_start_date": 1, "meals": [
+            {"day_of_week": 1, "meal_type": "DINNER", "title": "Rice"}]}, headers=headers)
+        with patch("routers.api.search_places") as search:
+            response = self.client.post("/api/plans/current/meals/1/dinner/eating-out", json={}, headers=headers)
+        self.assertEqual(response.status_code, 400)
+        search.assert_not_called()
+
+        with SessionLocal() as db:
+            user = db.query(User).filter(User.email == "personaclear@example.com").one()
+            record = db.query(UserPersona).filter(UserPersona.user_id == user.id).one()
+            record.source_revision += 1
+            db.commit()
+        self.assertIn("limit 5", self.client.get("/groceries").text)
+        with patch("routers.api.search_places", return_value=[]) as search, patch("routers.api.make_order_ideas", return_value=[]):
+            response = self.client.post("/api/plans/current/meals/1/dinner/eating-out", json={}, headers=headers)
+        self.assertEqual(response.json()["search_area"], "Seattle")
+        self.assertEqual(search.call_args.args[2], "Seattle")
+
+    def test_grocery_to_meals_uses_current_persona_and_allergies(self):
+        from schemas import PersonaSummary
+
+        headers = {"Authorization": "Bearer mock-token-personaplanning@example.com"}
+        self.client.post("/api/allergies", json={"allergen": "Sesame"}, headers=headers)
+        persona = PersonaSummary(food_preferences=["Spicy food"], routines=[], uncertain_hypotheses=[])
+        with patch("routers.api.generate_persona", return_value=persona):
+            self.client.put("/api/user/preferences", json={"custom_notes": "Mild food"}, headers=headers)
+        self.client.post("/api/plans", json={"week_start_date": 1, "groceries": [{"name": "Rice"}]}, headers=headers)
+        fake = self.fake_meals()
+        with patch("plan_generation.load_openai_api_key", return_value="mock"), patch("plan_generation._request_openai_structured", side_effect=fake):
+            response = self.client.post("/api/plans/current/plan-meals", headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        for prompt in fake.state["calls"]:
+            for expected in ("Spicy food", "Mild food", "Sesame", "supersedes", "active allergies always override"):
+                self.assertIn(expected, prompt)
+
     def test_web_index(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         self.assertIn("Welcome to MyMeals", response.text)
+
+    def test_health_page_receives_only_owner_meals_and_active_allergies(self):
+        from routers import web
+
+        token = "mock-token-health-page@example.com"
+        headers = {"Authorization": f"Bearer {token}"}
+        other = {"Authorization": "Bearer mock-token-other-health@example.com"}
+        owner_meal = self.client.post("/api/meal-logs", json={"title": "Owner meal"}, headers=headers).json()
+        other_meal = self.client.post("/api/meal-logs", json={"title": "Other meal"}, headers=other).json()
+        self.client.post("/api/allergies", json={"allergen": "Sesame", "severity": "SUSPECTED"}, headers=headers)
+        self.client.post("/api/allergies", json={"allergen": "Inactive", "is_active": False}, headers=headers)
+        self.client.post("/api/allergies", json={"allergen": "Other allergy"}, headers=other)
+        self.client.cookies.set("user_session", token)
+
+        with patch.object(web.templates, "TemplateResponse", wraps=web.templates.TemplateResponse) as render:
+            response = self.client.get("/health-checkins")
+        self.assertEqual(response.status_code, 200)
+        context = render.call_args.kwargs["context"]
+        self.assertEqual([meal.title for meal in context["meals"]], ["Owner meal"])
+        self.assertEqual([allergy.allergen for allergy in context["allergies"]], ["Sesame"])
+        selected = self.client.get(f"/health-checkins?meal_id={owner_meal['id']}")
+        self.assertIn(f'value="{owner_meal["id"]}" selected', selected.text)
+        self.assertIn("healthDialog.showModal()", selected.text)
+        foreign = self.client.get(f"/health-checkins?meal_id={other_meal['id']}")
+        self.assertNotIn(f'value="{other_meal["id"]}" selected', foreign.text)
+        self.assertIn(f'/health-checkins?meal_id={owner_meal["id"]}', self.client.get("/meals").text)
+
+    def test_health_and_allergies_show_android_equivalent_fields_and_actions(self):
+        token = "mock-token-health-parity@example.com"
+        headers = {"Authorization": f"Bearer {token}"}
+        meal = self.client.post("/api/meal-logs", json={"title": "Lunch", "ingredients": ["beans"]}, headers=headers).json()
+        allergy = self.client.post("/api/allergies", json={"allergen": "Sesame", "severity": "SUSPECTED", "detected_reason": "Possible reaction"}, headers=headers).json()
+        response = self.client.post("/api/health-logs", json={
+            "meal_log_id": meal["id"], "meal_title": "Lunch", "energy_level": 2,
+            "digestion_status": "Cramps", "blood_sugar_status": "High Spike", "blood_sugar_value": 145,
+            "weight": 160, "symptoms": ["Nausea"], "feedback_notes": "After lunch",
+        }, headers=headers)
+        self.assertEqual(response.status_code, 201, response.text)
+        self.client.cookies.set("user_session", token)
+        page = self.client.get("/health-checkins")
+        self.assertEqual(page.status_code, 200)
+        for expected in ("Tracked Allergies &amp; Intolerances", "Post-Meal Health Responses", "Confirm exclusion",
+                         "Dismiss", "Possible reaction", "Lunch", "High Spike", "145.0", "160.0", "Nausea",
+                         "After lunch", 'id="health-meal"', 'id="health-glucose"', 'id="health-weight"',
+                         'value="Headache"', 'value="Diarrhea"', "/api/allergies/analyze"):
+            self.assertIn(expected, page.text)
+
+        confirmed = self.client.patch(f"/api/allergies/{allergy['id']}", json={"severity": "CONFIRMED"}, headers=headers)
+        self.assertEqual(confirmed.json()["severity"], "CONFIRMED")
+        confirmed_page = self.client.get("/health-checkins").text
+        self.assertIn("CONFIRMED", confirmed_page)
+        self.assertNotIn("Confirm exclusion", confirmed_page)
+        self.assertEqual(self.client.patch(f"/api/allergies/{allergy['id']}", json={"is_active": False}, headers=headers).status_code, 200)
+        self.assertNotIn("Sesame", self.client.get("/health-checkins").text)
 
     def test_web_core_parity_pages_require_and_render_account(self):
         for path in ("/meals", "/health-checkins", "/allergies", "/pantry"):
             self.assertEqual(self.client.get(path, follow_redirects=False).status_code, 307)
 
         self.client.cookies.set("user_session", "mock-token-webpages@example.com")
-        for path, heading in (("/meals", "Meal Log"), ("/health-checkins", "Health Check-ins"), ("/allergies", "Allergies"), ("/pantry", "Pantry")):
+        for path, heading in (("/meals", "Meal Log"), ("/health-checkins", "Health &amp; Allergies Tracker"), ("/allergies", "Allergies"), ("/pantry", "Pantry")):
             response = self.client.get(path)
             self.assertEqual(response.status_code, 200, path)
             self.assertIn(heading, response.text)
         pantry_page = self.client.get("/pantry")
-        self.assertIn("Suggest recipes", pantry_page.text)
-        self.assertIn("ingredients_to_get", pantry_page.text)
+        self.assertIn("Add ingredient", pantry_page.text)
+        self.assertIn("deletePantryItem", pantry_page.text)
+        self.assertNotIn("Suggest recipes", pantry_page.text)
+        self.assertNotIn("/api/recipes/suggest", pantry_page.text)
 
     def test_web_google_auth_cookie_expires_with_token(self):
         response = self.client.post(
@@ -156,137 +705,326 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(idinfo["sub"], "google-user")
         self.assertEqual(verify_token.call_args.kwargs["clock_skew_in_seconds"], 5)
 
+    def test_grocery_limit_preference_round_trips_and_rejects_tiny_limits(self):
+        headers = {"Authorization": "Bearer mock-token-grocerylimit@example.com"}
+        saved = self.client.put("/api/user/preferences", json={"max_grocery_items": 30}, headers=headers)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(self.client.get("/api/user/preferences", headers=headers).json()["max_grocery_items"], 30)
+        self.assertEqual(
+            self.client.put("/api/user/preferences", json={"max_grocery_items": 2}, headers=headers).status_code, 422)
+        cleared = self.client.put("/api/user/preferences", json={"max_grocery_items": None}, headers=headers)
+        self.assertIsNone(cleared.json()["max_grocery_items"])
+
+    @staticmethod
+    def fake_meals(bad_slots=(), bad_rounds=99):
+        """Stand-in for _request_openai_structured that answers meal batches from the slots in the prompt."""
+        import re
+        import plan_generation as pg
+
+        state = {"calls": [], "rejections": 0}
+
+        def respond(system, prompt, model, max_completion_tokens):
+            state["calls"].append(prompt)
+            slots = json.loads(re.search(r"Slots \(day_of_week, meal_type\)[^:]*: (\[.*\])", prompt).group(1))
+            meals = []
+            for day, meal_type in slots:
+                bad = (day, meal_type) in bad_slots and state["rejections"] < bad_rounds
+                meals.append(pg._MealOut(
+                    day_of_week=day, meal_type=meal_type, title=f"{meal_type.title()} {day}", description="d",
+                    ingredients=[pg._Ingredient(name="Truffles" if bad else "Rice", quantity="1 cup")],
+                    instructions=["Cook"], prep_time_minutes=5, cook_time_minutes=10, servings=1,
+                    estimated_calories=400, estimated_sugar_grams=2, estimated_protein_grams=20,
+                    estimated_carbs_grams=50, estimated_fat_grams=10, rationale="r",
+                ))
+            if len(state["calls"]) > 4:
+                state["rejections"] += 1
+            return pg._MealsResponse(summary="Planned", meals=meals)
+
+        respond.state = state
+        return respond
+
+    def test_structured_output_schema_is_strict_and_keeps_title_fields(self):
+        import plan_generation as pg
+
+        schema = pg._strict_schema(pg._MealsResponse)
+
+        def check(node):
+            if isinstance(node, dict):
+                if "properties" in node:
+                    self.assertFalse(node["additionalProperties"])
+                    self.assertEqual(node["required"], list(node["properties"]))
+                for value in node.values():
+                    check(value)
+            elif isinstance(node, list):
+                for value in node:
+                    check(value)
+
+        check(schema)
+        self.assertIn("title", schema["$defs"]["_MealOut"]["properties"])
+
     @patch("plan_generation.load_openai_api_key", return_value="test-key")
     @patch("plan_generation.requests.post")
-    def test_authenticated_plan_generation_persists_shared_plan(self, openai_post, _api_key):
-        fake = self.fake_openai()
-        openai_post.side_effect = fake
-        headers = {"Authorization": "Bearer mock-token-planuser@example.com"}
-        response = self.client.post("/api/plans/generate", json={"force_regenerate": True}, headers=headers)
+    def test_structured_request_sends_strict_json_schema(self, post, _key):
+        import plan_generation as pg
 
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["summary"], "Test generated plan")
-        self.assertEqual(len(response.json()["meals"]), 21)
-        self.assertEqual(response.json()["groceries"][0]["name"], "Oats")
-        first = next(m for m in response.json()["meals"] if m["day_of_week"] == 0 and m["meal_type"] == "BREAKFAST")
-        self.assertEqual(first["title"], "Breakfast 0")
-        self.assertEqual(first["ingredients"], ["1 cup oats"])
-        summaries = [b for _, b in fake.calls if "Step 3 of 3" in b["messages"][1]["content"]]
-        self.assertEqual(len(summaries), 21)
+        class Resp:
+            def raise_for_status(self):
+                return None
 
-        fetch = self.client.get("/api/plans/current", headers=headers)
-        self.assertEqual(fetch.status_code, 200)
-        self.assertEqual(fetch.json()["id"], response.json()["id"])
+            def json(self):
+                return {"choices": [{"message": {"content": json.dumps({
+                    "summary": "s", "groceries": [{"name": "Rice", "quantity": "1 kg", "category": "Pantry"}],
+                })}}]}
 
-    @patch("routers.api.generate_weekly_plan")
-    def test_new_week_regenerates_plan_and_current_week_is_reused(self, generate):
+        post.return_value = Resp()
+        result = pg._request_openai_structured("sys", "user", pg._BasketResponse, 100)
+        self.assertEqual(result.groceries[0].name, "Rice")
+        response_format = post.call_args.kwargs["json"]["response_format"]
+        self.assertEqual(response_format["type"], "json_schema")
+        self.assertTrue(response_format["json_schema"]["strict"])
+
+    @patch("plan_generation._request_openai_structured")
+    def test_basket_is_capped_deduplicated_and_skips_pantry_and_free_items(self, structured):
+        import plan_generation as pg
+        from schemas import PantryItemDto
+
+        items = [("Eggs", "Dairy & Substitutes"), ("Egg", "Dairy & Substitutes"), ("Salt", "Pantry"),
+             ("Olive oil", "Pantry"), ("Rice", "Pantry"), ("Lentils", "Staples"), ("Spinach", "Produce"),
+                 ("Chicken", "Meats & Proteins"), ("Carrots", "Produce"), ("Peas", "Frozen")]
+        structured.return_value = pg._BasketResponse(summary="Week", groceries=[
+            pg._BasketItem(name=name, quantity="1", category=category) for name, category in items
+        ])
+        preferences = type("P", (), {
+            "primary_goal": "Balanced", "native_cuisine": "Indian", "staple_foods": "", "typical_ingredients": "",
+            "custom_notes": "", "daily_calories": 2200, "max_grocery_items": 4,
+        })()
+        summary, groceries = pg.generate_grocery_basket(
+            preferences, "HISTORY-MARKER", [PantryItemDto(id=1, created_at=0, name="olive oil", quantity="1 bottle")])
+
+        self.assertEqual([item.name for item in groceries], ["Eggs", "Rice", "Lentils", "Spinach", "Chicken", "Carrots"])
+        prompt = structured.call_args.args[1]
+        self.assertIn("limit of 4 distinct items", prompt)
+        self.assertIn("items in those four categories are exempt", prompt)
+        self.assertIn("spices, rice", prompt)
+        self.assertIn("HISTORY-MARKER", prompt)
+        self.assertIn("Indian", prompt)
+
+    @patch("plan_generation.load_openai_api_key", return_value="test-key")
+    @patch("plan_generation._request_openai_structured")
+    def test_full_pantry_does_not_reduce_grocery_limit(self, structured, _key):
+        import plan_generation as pg
+        from schemas import PantryItemDto
+        from types import SimpleNamespace
+
+        preferences = SimpleNamespace(
+            max_grocery_items=5, primary_goal="Balanced", native_cuisine="Indian", staple_foods="",
+            typical_ingredients="", custom_notes="", daily_calories=2200,
+        )
+        pantry = [PantryItemDto(id=index, created_at=0, name=name, category=category) for index, (name, category) in enumerate([
+            ("Rice", "Staples"), ("Ghee", "Oils & Fats"), ("Cumin", "Spices"),
+            ("Salt", "Spices"), ("Olive oil", "Oils & Fats"), ("rice", "Staples"),
+        ])]
+        structured.return_value = pg._BasketResponse(summary="Week", groceries=[
+            pg._BasketItem(name=name, quantity="1", category="Produce")
+            for name in ("Tomatoes", "Carrots", "Onions", "Spinach", "Broccoli", "Peas")
+        ])
+        summary, groceries = pg.generate_grocery_basket(preferences, pantry_items=pantry)
+        self.assertEqual(len(groceries), 5)
+        self.assertEqual(summary, "Week")
+        structured.assert_called_once()
+
+    def test_inventory_budget_counts_pantry_and_unchecked_items_once(self):
+        owner = {"Authorization": "Bearer mock-token-inventory-budget@example.com"}
+        other = {"Authorization": "Bearer mock-token-inventory-other@example.com"}
+        self.client.put("/api/user/preferences", json={"max_grocery_items": 5}, headers=owner)
+        rice = self.client.post("/api/pantry", json={"name": "Rice", "quantity": "2 bags", "category": "Staples", "notes": "Basmati"}, headers=owner).json()
+        self.client.post("/api/pantry", json={"name": "Cumin", "category": "Spices"}, headers=owner)
+        self.client.post("/api/pantry", json={"name": "Other user's ingredient"}, headers=other)
+        plan = self.client.post("/api/plans", json={"week_start_date": 1, "groceries": [
+            {"name": "rice", "category": "Staples"}, {"name": "Ghee", "category": "Oils & Fats"},
+            {"name": "Tomatoes", "category": "Produce"}, {"name": "Flour", "category": "Pantry"},
+            {"name": "Cumin", "category": "Spices"},
+        ]}, headers=owner).json()
+        budget = self.client.get("/api/inventory/budget", headers=owner).json()
+        self.assertEqual(budget, {"excluded_count": 4, "grocery_count": 1, "total_count": 5, "limit": 5, "remaining": 4})
+        ghee = next(item for item in plan["groceries"] if item["name"] == "Ghee")
+        self.assertEqual(self.client.post(f"/api/groceries/{ghee['id']}/purchase", json={"is_purchased": True}, headers=owner).status_code, 200)
+        budget = self.client.get("/api/inventory/budget", headers=owner).json()
+        self.assertEqual(budget, {"excluded_count": 3, "grocery_count": 1, "total_count": 4, "limit": 5, "remaining": 4})
+        pantry = self.client.get("/api/pantry", headers=owner).json()
+        self.assertEqual(next(item for item in pantry if item["name"] == "Ghee")["category"], "Oils & Fats")
+        updated = self.client.patch(f"/api/pantry/{rice['id']}", json={"category": "Pantry"}, headers=owner).json()
+        self.assertEqual((updated["quantity"], updated["notes"]), ("2 bags", "Basmati"))
+        self.assertEqual(self.client.get("/api/inventory/budget").status_code, 401)
+        other_budget = self.client.get("/api/inventory/budget", headers=other).json()
+        self.assertEqual(other_budget["excluded_count"], 0)
+        self.assertEqual((other_budget["limit"], other_budget["remaining"]), (30, 30))
+
+    def test_full_pantry_generation_preserves_stock_and_reuses_list(self):
         import time
+        import plan_generation as pg
+        headers = {"Authorization": "Bearer mock-token-full-pantry@example.com"}
+        self.client.put("/api/user/preferences", json={"max_grocery_items": 5}, headers=headers)
+        for name, category in (("Rice", "Staples"), ("Cumin", "Spices"), ("Ghee", "Oils & Fats"),
+                               ("Lentils", "Staples"), ("Salt", "Spices")):
+            self.client.post("/api/pantry", json={"name": name, "category": category}, headers=headers)
+        week_start = int(time.time() * 1000)
+        with patch("plan_generation.load_openai_api_key", return_value="test-key"), patch("plan_generation._request_openai_structured") as model:
+            model.return_value = pg._BasketResponse(summary="Week", groceries=[
+                pg._BasketItem(name="Tomatoes", quantity="1", category="Produce")
+            ])
+            first = self.client.post("/api/plans/generate", json={"force_regenerate": True, "week_start_date": week_start}, headers=headers)
+            again = self.client.post("/api/plans/generate", json={"week_start_date": week_start}, headers=headers)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual([item["name"] for item in first.json()["groceries"]], ["Tomatoes"])
+        self.assertEqual(again.json()["id"], first.json()["id"])
+        self.assertEqual(len(self.client.get("/api/pantry", headers=headers).json()), 5)
+        model.assert_called_once()
+
+    @patch("routers.api.generate_grocery_basket")
+    def test_generate_builds_grocery_stage_and_reuses_current_week(self, basket):
+        from schemas import GroceryItemDto
+
+        basket.return_value = ("Lean week", [
+            GroceryItemDto(name="Rice", quantity="1 kg", category="Pantry"),
+            GroceryItemDto(name="Spinach", quantity="2 bags", category="Produce"),
+        ])
+        headers = {"Authorization": "Bearer mock-token-basketstage@example.com"}
+        first = self.client.post("/api/plans/generate", json={"force_regenerate": True}, headers=headers)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.json()["stage"], "GROCERIES")
+        self.assertEqual(first.json()["meals"], [])
+        self.assertEqual([g["name"] for g in first.json()["groceries"]], ["Rice", "Spinach"])
+
+        again = self.client.post("/api/plans/generate", json={}, headers=headers)
+        self.assertEqual(again.json()["id"], first.json()["id"])
+        self.assertEqual(basket.call_count, 1)
+        self.assertEqual(self.client.get("/api/plans/current", headers=headers).json()["stage"], "GROCERIES")
+
+    @patch("routers.api.generate_grocery_basket")
+    def test_new_week_builds_a_new_grocery_list(self, basket):
+        import time
+        from schemas import GroceryItemDto
+
         day_ms = 86400000
         now_ms = int(time.time() * 1000)
         this_week = now_ms - (now_ms % day_ms)
-        last_week = this_week - 7 * day_ms
+        basket.return_value = ("s", [GroceryItemDto(name="Rice", quantity="1", category="Pantry")])
         headers = {"Authorization": "Bearer mock-token-weekuser@example.com"}
 
-        def fake_plan(preferences, week_start, history_text=""):
-            from schemas import WeeklyPlanDto
-            return WeeklyPlanDto(
-                id=0, week_start_date=week_start, summary=f"plan {week_start}", is_active=True,
-                meals=[{
-                    "day_of_week": d, "meal_type": t, "title": f"{t} {d}", "description": "x",
-                    "ingredients": ["a"], "instructions": ["b"], "servings": 1, "estimated_calories": 300,
-                } for d in range(7) for t in ("BREAKFAST", "LUNCH", "DINNER")],
-                groceries=[],
-            )
-
-        generate.side_effect = fake_plan
-        old = self.client.post(
-            "/api/plans/generate", json={"week_start_date": last_week}, headers=headers)
-        self.assertEqual(old.status_code, 200, old.text)
-
-        new = self.client.post(
-            "/api/plans/generate", json={"week_start_date": this_week}, headers=headers)
-        self.assertEqual(new.status_code, 200, new.text)
+        old = self.client.post("/api/plans/generate", json={"week_start_date": this_week - 7 * day_ms}, headers=headers)
+        new = self.client.post("/api/plans/generate", json={"week_start_date": this_week}, headers=headers)
+        self.assertNotEqual(old.json()["id"], new.json()["id"])
         self.assertEqual(new.json()["week_start_date"], this_week)
-        self.assertEqual(generate.call_count, 2)
+        self.assertEqual(basket.call_count, 2)
+        self.assertEqual(self.client.post(
+            "/api/plans/generate", json={"week_start_date": this_week - 60 * day_ms}, headers=headers).status_code, 422)
 
-        again = self.client.post(
-            "/api/plans/generate", json={"week_start_date": this_week}, headers=headers)
-        self.assertEqual(again.json()["id"], new.json()["id"])
-        self.assertEqual(generate.call_count, 2)
+    @patch("routers.api.plan_meals_from_groceries")
+    @patch("routers.api.generate_grocery_basket")
+    def test_planning_meals_uses_the_edited_grocery_list(self, basket, plan_meals):
+        from schemas import GroceryItemDto, PlannedMealDto
 
-        bad = self.client.post(
-            "/api/plans/generate", json={"week_start_date": this_week - 60 * day_ms}, headers=headers)
-        self.assertEqual(bad.status_code, 422)
+        basket.return_value = ("s", [
+            GroceryItemDto(name="Rice", quantity="1 kg", category="Pantry"),
+            GroceryItemDto(name="Spinach", quantity="2 bags", category="Produce"),
+        ])
+        plan_meals.return_value = ("Planned from list", [
+            PlannedMealDto(day_of_week=d, meal_type=t, title=f"{t} {d}", ingredients=["1 cup Rice"], instructions=["Cook"])
+            for d in range(7) for t in ("BREAKFAST", "LUNCH", "DINNER")
+        ])
+        headers = {"Authorization": "Bearer mock-token-editlist@example.com"}
+        plan = self.client.post("/api/plans/generate", json={"force_regenerate": True}, headers=headers).json()
+        spinach = next(g for g in plan["groceries"] if g["name"] == "Spinach")
+        self.assertEqual(self.client.delete(f"/api/groceries/{spinach['id']}", headers=headers).status_code, 200)
+        self.client.post("/api/plans/current/groceries", json={"name": "Lentils", "quantity": "1 bag", "category": "Pantry"}, headers=headers)
 
-    @patch("plan_generation._request_openai_json")
-    def test_grocery_consolidation_tolerates_bad_rows_and_falls_back(self, request_json):
-        from plan_generation import _consolidate_groceries
-        from schemas import PlannedMealDto
+        planned = self.client.post("/api/plans/current/plan-meals", headers=headers)
+        self.assertEqual(planned.status_code, 200, planned.text)
+        self.assertEqual(planned.json()["stage"], "PLANNED")
+        self.assertEqual(len(planned.json()["meals"]), 21)
+        self.assertEqual(planned.json()["summary"], "Planned from list")
+        self.assertEqual(sorted(g["name"] for g in planned.json()["groceries"]), ["Lentils", "Rice"])
+        used = [item.name for item in plan_meals.call_args.args[1]]
+        self.assertEqual(sorted(used), ["Lentils", "Rice"])
 
-        meals = [PlannedMealDto(day_of_week=0, meal_type="LUNCH", title="Soup", ingredients=["2 carrots"])]
-        request_json.return_value = {"groceries": [
-            {"name": "Carrots", "quantity": 2, "category": None}, {"quantity": "1"}, "junk",
-        ]}
-        groceries = _consolidate_groceries(meals)
-        self.assertEqual([(g.name, g.quantity, g.category) for g in groceries], [("Carrots", "2", "Pantry")])
+    def test_grocery_item_can_be_removed_by_name_and_category(self):
+        headers = {"Authorization": "Bearer mock-token-removeitem@example.com"}
+        self.client.post("/api/plans", json={
+            "week_start_date": 1700000000000, "summary": "List", "stage": "GROCERIES", "meals": [],
+            "groceries": [{"name": "Rice", "quantity": "1", "category": "Pantry"},
+                          {"name": "Kale", "quantity": "1", "category": "Produce"}],
+        }, headers=headers)
+        removed = self.client.post(
+            "/api/plans/current/groceries/remove", json={"name": "Kale", "category": "Produce"}, headers=headers)
+        self.assertEqual(removed.status_code, 200, removed.text)
+        names = [g["name"] for g in self.client.get("/api/plans/current", headers=headers).json()["groceries"]]
+        self.assertEqual(names, ["Rice"])
+        missing = self.client.post(
+            "/api/plans/current/groceries/remove", json={"name": "Kale", "category": "Produce"}, headers=headers)
+        self.assertEqual(missing.status_code, 404)
 
-        request_json.return_value = {"groceries": "not a list"}
-        self.assertEqual([g.name for g in _consolidate_groceries(meals)], ["2 carrots"])
+    def test_planning_meals_requires_a_plan_with_groceries(self):
+        headers = {"Authorization": "Bearer mock-token-nolist@example.com"}
+        self.assertEqual(self.client.post("/api/plans/current/plan-meals", headers=headers).status_code, 404)
+        self.client.post("/api/plans", json={
+            "week_start_date": 1700000000000, "summary": "Empty", "stage": "GROCERIES", "meals": [], "groceries": [],
+        }, headers=headers)
+        self.assertEqual(self.client.post("/api/plans/current/plan-meals", headers=headers).status_code, 400)
 
     @patch("plan_generation.load_openai_api_key", return_value="test-key")
-    @patch("plan_generation.requests.post")
-    def test_unusable_recipe_is_replaced_with_catalog_alternate(self, openai_post, _api_key):
-        fake = self.fake_openai(unfit=("Lunch 4",))
-        openai_post.side_effect = fake
-        headers = {"Authorization": "Bearer mock-token-alternate@example.com"}
-        response = self.client.post("/api/plans/generate", json={"force_regenerate": True}, headers=headers)
+    @patch("plan_generation._request_openai_structured")
+    def test_meals_only_use_list_items_with_retry_and_repeat_fallback(self, structured, _key):
+        import plan_generation as pg
+        from schemas import GroceryItemDto
 
-        self.assertEqual(response.status_code, 200, response.text)
-        lunch = next(m for m in response.json()["meals"] if m["day_of_week"] == 4 and m["meal_type"] == "LUNCH")
-        self.assertEqual(lunch["title"], "Alt Lunch")
-        self.assertFalse(any("Complete this personalized" in b["messages"][1]["content"]
-                             for _, b in fake.calls if "messages" in b))
-
-    @patch("plan_generation.load_openai_api_key", return_value="test-key")
-    @patch("plan_generation.requests.post")
-    def test_incomplete_plan_response_is_completed_with_targeted_retry(self, openai_post, _api_key):
-        fake = self.fake_openai(
-            unfit=("Lunch 4", "Alt Lunch"),
-            supplement={
-                "meals": [{
-                    "day_of_week": 4,
-                    "meal_type": "LUNCH",
-                    "title": "Wednesday Lunch",
-                    "description": "Completed missing slot",
-                    "ingredients": ["lentils"],
-                    "instructions": "Simmer\nServe",
-                    "servings": 1,
-                }],
-                "groceries": [{"name": "Lentils", "quantity": "1 cup", "category": "Pantry"}],
-            },
-        )
-        openai_post.side_effect = fake
-
-        from plan_generation import generate_weekly_plan
-
-        preferences = type("Preferences", (), {
-            "primary_goal": "Balanced",
-            "native_cuisine": "",
-            "staple_foods": "",
-            "breakfast_preferences": "",
-            "typical_ingredients": "",
-            "preferred_recipe_sources": "",
-            "custom_notes": "",
-            "daily_calories": 2200,
+        preferences = type("P", (), {
+            "primary_goal": "Balanced", "native_cuisine": "", "staple_foods": "", "typical_ingredients": "",
+            "custom_notes": "", "daily_calories": 2200,
         })()
-        plan = generate_weekly_plan(preferences, 1700000000000)
+        groceries = [GroceryItemDto(name="Rice", quantity="2 kg", category="Pantry")]
 
-        self.assertEqual(len(plan.meals), 21)
-        self.assertIn((4, "LUNCH"), {(meal.day_of_week, meal.meal_type) for meal in plan.meals})
-        self.assertEqual(plan.groceries[0].name, "Lentils")
-        completion = [body for url, body in fake.calls if "messages" in body and "Complete this personalized" in body["messages"][1]["content"]]
-        self.assertEqual(len(completion), 1)
-        self.assertIn('[4, "LUNCH"]', completion[0]["messages"][1]["content"])
+        structured.side_effect = self.fake_meals(bad_slots={(4, "LUNCH")}, bad_rounds=1)
+        _, meals = pg.plan_meals_from_groceries(preferences, groceries, "")
+        self.assertEqual(len(meals), 21)
+        self.assertTrue(all("Truffles" not in " ".join(m.ingredients) for m in meals))
+        self.assertIn("Truffles", structured.side_effect.state["calls"][-1])
+
+        structured.side_effect = self.fake_meals(bad_slots={(4, "LUNCH")})
+        _, meals = pg.plan_meals_from_groceries(preferences, groceries, "")
+        lunch = next(m for m in meals if (m.day_of_week, m.meal_type) == (4, "LUNCH"))
+        self.assertEqual(lunch.ingredients, ["1 cup Rice"])
+        self.assertTrue(all("Truffles" not in " ".join(m.ingredients) for m in meals))
+
+    @patch("plan_generation.load_openai_api_key", return_value="test-key")
+    @patch("plan_generation._request_openai_structured")
+    def test_grocery_basket_prompt_includes_eaten_meals_feedback_and_allergies(self, structured, _key):
+        import plan_generation as pg
+
+        structured.return_value = pg._BasketResponse(summary="s", groceries=[
+            pg._BasketItem(name="Rice", quantity="1 kg", category="Pantry")])
+        headers = {"Authorization": "Bearer mock-token-memory@example.com"}
+        self.client.post("/api/plans", json={
+            "week_start_date": 1700000000000,
+            "summary": "Seed plan",
+            "meals": [{"day_of_week": 1, "meal_type": "DINNER", "title": "Zesty Chickpea Curry",
+                       "ingredients": ["chickpeas"]}],
+            "groceries": [],
+        }, headers=headers)
+        done = self.client.put(
+            "/api/plans/current/meals/1/dinner/complete",
+            json={"is_completed": True, "adjustment_feedback": "Needed less chili"},
+            headers=headers,
+        )
+        self.assertEqual(done.status_code, 200, done.text)
+        self.client.post("/api/allergies", json={"allergen": "Sesame", "severity": "CONFIRMED"}, headers=headers)
+
+        response = self.client.post("/api/plans/generate", json={"force_regenerate": True}, headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        prompt = structured.call_args.args[1]
+        self.assertIn("Zesty Chickpea Curry", prompt)
+        self.assertIn("Needed less chili", prompt)
+        self.assertIn("Sesame", prompt)
 
     def test_meal_health_and_allergy_records_are_user_scoped(self):
         owner_headers = {"Authorization": "Bearer mock-token-recordowner@example.com"}
@@ -485,7 +1223,66 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(response.json()["adjustment_feedback"], "Updated to: Add more brightness")
         customize.assert_called_once()
 
-    def test_dashboard_exposes_plan_week_start_for_past_day_locking(self):
+    def test_web_grocery_page_without_a_plan_offers_to_generate_the_list(self):
+        token = "mock-token-firstlist@example.com"
+        self.client.cookies.set("user_session", token)
+        page = self.client.get("/groceries").text
+        self.assertIn("Generate grocery list", page)
+        self.assertIn("generateGroceryList", page)
+
+    def test_food_persona_page_contains_profile_inputs_and_feedback(self):
+        token = "mock-token-foodpersona@example.com"
+        headers = {"Authorization": f"Bearer {token}"}
+        saved = self.client.put("/api/user/preferences", json={
+            "native_cuisine": "Indian", "staple_foods": "Rice", "max_grocery_items": 20,
+        }, headers=headers)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.client.cookies.set("user_session", token)
+
+        page = self.client.get("/food-persona")
+        self.assertEqual(page.status_code, 200)
+        for expected in ("Food Persona", "Your food persona", 'id="persona-summary"', 'id="persona-feedback-form"'):
+            self.assertIn(expected, page.text)
+        for removed in ("Your food details", "Save Food Details", 'id="preferences-form"',
+                        'id="native_cuisine"', 'id="max_grocery_items"'):
+            self.assertNotIn(removed, page.text)
+        self.assertNotIn("Save Preferences", page.text)
+        self.assertEqual(self.client.get("/preferences").status_code, 200)
+
+    def test_web_grocery_stage_shows_list_and_budget(self):
+        token = "mock-token-webstage@example.com"
+        headers = {"Authorization": f"Bearer {token}"}
+        self.client.put("/api/user/preferences", json={"max_grocery_items": 5}, headers=headers)
+        self.client.post("/api/plans", json={
+            "week_start_date": 1700000000000, "summary": "Basket", "stage": "GROCERIES", "meals": [],
+            "groceries": [{"name": f"Item{i}", "quantity": "1", "category": "Produce"} for i in range(6)],
+        }, headers=headers)
+        self.client.cookies.set("user_session", token)
+
+        groceries = self.client.get("/groceries").text
+        self.assertIn("Item0", groceries)
+        self.assertIn("Item5", groceries)
+        self.assertIn("Regenerate list", groceries)
+        self.assertIn("limit 5", groceries)
+        self.assertIn("over your limit of 5", groceries)
+        self.assertIn("/purchase", groceries)
+
+    def test_dashboard_offers_pantry_based_meal_ideas(self):
+        token = "mock-token-ideaspage@example.com"
+        self.client.post("/api/plans", json={
+            "week_start_date": 1700000000000,
+            "meals": [{"day_of_week": 0, "meal_type": "DINNER", "title": "Old Planned Dinner"}],
+            "groceries": [],
+        }, headers={"Authorization": f"Bearer {token}"})
+        self.client.cookies.set("user_session", token)
+        response = self.client.get("/dashboard")
+        self.assertEqual(response.status_code, 200)
+        for expected in ('id="idea-form"', 'value="BREAKFAST"', 'value="LUNCH"', 'value="DINNER"',
+                         "'/api/meal-ideas'", 'href="/pantry"', 'href="/groceries"'):
+            self.assertIn(expected, response.text)
+        self.assertNotIn("Old Planned Dinner", response.text)
+
+    def test_dashboard_exposes_explicit_meal_idea_logging(self):
         token = "mock-token-pastlock@example.com"
         saved = self.client.post("/api/plans", json={
             "week_start_date": 1700000000000,
@@ -497,41 +1294,9 @@ class BackendApiTests(unittest.TestCase):
         self.client.cookies.set("user_session", token)
         page = self.client.get("/dashboard")
         self.assertEqual(page.status_code, 200)
-        self.assertIn("PLAN_WEEK_START = 1700000000000", page.text)
-        self.assertIn("lockPastDays", page.text)
-
-    @patch("plan_generation.load_openai_api_key", return_value="test-key")
-    @patch("plan_generation.requests.post")
-    def test_generation_prompt_includes_eaten_meals_feedback_and_allergies(self, openai_post, _api_key):
-        headers = {"Authorization": "Bearer mock-token-memory@example.com"}
-        self.client.post("/api/plans", json={
-            "week_start_date": 1700000000000,
-            "summary": "Seed plan",
-            "meals": [{"day_of_week": 1, "meal_type": "DINNER", "title": "Zesty Chickpea Curry",
-                       "ingredients": ["chickpeas"]}],
-            "groceries": [],
-        }, headers=headers)
-        done = self.client.put(
-            "/api/plans/current/meals/1/dinner/complete",
-            json={"is_completed": True, "adjustment_feedback": "Needed less chili"},
-            headers=headers,
-        )
-        self.assertEqual(done.status_code, 200, done.text)
-        self.client.post("/api/allergies", json={"allergen": "Sesame", "severity": "CONFIRMED"}, headers=headers)
-
-        meals = [
-            {"day_of_week": d, "meal_type": t, "title": f"{t} {d}", "ingredients": ["x"], "instructions": ["y"]}
-            for d in range(7) for t in ("BREAKFAST", "LUNCH", "DINNER")
-        ]
-
-        fake = self.fake_openai()
-        openai_post.side_effect = fake
-        response = self.client.post("/api/plans/generate", json={"force_regenerate": True}, headers=headers)
-        self.assertEqual(response.status_code, 200, response.text)
-        prompt = next(body for url, body in fake.calls if "messages" in body)["messages"][1]["content"]
-        self.assertIn("Zesty Chickpea Curry", prompt)
-        self.assertIn("Needed less chili", prompt)
-        self.assertIn("Sesame", prompt)
+        self.assertIn('id="idea-log-form"', page.text)
+        self.assertIn("'/api/meal-logs'", page.text)
+        self.assertNotIn("PLAN_WEEK_START", page.text)
 
     def test_checking_meal_by_id_adds_and_unchecking_removes_meal_log(self):
         headers = {"Authorization": "Bearer mock-token-weblog@example.com"}

@@ -1,6 +1,7 @@
 package com.fiber.mymeals.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -10,13 +11,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -26,7 +28,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,20 +36,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.fiber.mymeals.ui.viewmodel.PantryViewModel
 
+private val pantryCategories = listOf(
+    "Pantry", "Spices", "Staples", "Oils & Fats", "Produce", "Meats & Proteins",
+    "Dairy & Substitutes", "Frozen", "Snacks/Other", "Other",
+)
+
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun PantryScreen(viewModel: PantryViewModel, modifier: Modifier = Modifier) {
     val pantryItems by viewModel.items.collectAsState()
-    val recipes by viewModel.recipes.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
-    val isSuggesting by viewModel.isSuggesting.collectAsState()
     val error by viewModel.error.collectAsState()
+    val isAdding by viewModel.isAdding.collectAsState()
+    val pendingItemIds by viewModel.pendingItemIds.collectAsState()
 
     var ingredientName by remember { mutableStateOf("") }
     var quantity by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
-    var maxExtras by remember { mutableIntStateOf(5) }
-    var mealType by remember { mutableStateOf<String?>(null) }
+    var category by remember { mutableStateOf("Pantry") }
+    val categories = (pantryCategories + pantryItems.map { it.category }.filter { it.isNotBlank() }).distinct()
 
     Scaffold(
         topBar = { TopAppBar(title = { Text("Pantry", fontWeight = FontWeight.Bold) }) },
@@ -87,16 +93,22 @@ fun PantryScreen(viewModel: PantryViewModel, modifier: Modifier = Modifier) {
                     )
                 }
                 Spacer(Modifier.height(8.dp))
+                PantryCategoryMenu(category, categories, !isAdding, "Category", { category = it })
+                Spacer(Modifier.height(8.dp))
                 Button(
                     onClick = {
                         if (ingredientName.isNotBlank()) {
-                            viewModel.addItem(ingredientName, quantity, "Pantry", notes)
-                            ingredientName = ""
-                            quantity = ""
-                            notes = ""
+                            val submittedName = ingredientName
+                            val submittedQuantity = quantity
+                            val submittedNotes = notes
+                            viewModel.addItem(submittedName, submittedQuantity, category, submittedNotes) {
+                                if (ingredientName == submittedName) ingredientName = ""
+                                if (quantity == submittedQuantity) quantity = ""
+                                if (notes == submittedNotes) notes = ""
+                            }
                         }
                     },
-                    enabled = ingredientName.isNotBlank() && !isLoading,
+                    enabled = ingredientName.isNotBlank() && !isLoading && !isAdding,
                 ) { Text("Add to pantry") }
             }
 
@@ -119,61 +131,45 @@ fun PantryScreen(viewModel: PantryViewModel, modifier: Modifier = Modifier) {
             } else if (pantryItems.isEmpty()) {
                 item { Text("Add ingredients to start building your pantry.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             } else {
-                itemsIndexed(pantryItems, key = { _, item -> item.id }) { _, item ->
-                    Card(shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Column(Modifier.weight(1f)) {
-                                Text(item.name, fontWeight = FontWeight.SemiBold)
-                                val detail = listOf(item.quantity, item.notes).filter { it.isNotBlank() }.joinToString(" · ")
-                                if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                pantryItems.groupBy { it.category }.toSortedMap().forEach { (group, groupedItems) ->
+                    item(key = "category:$group") {
+                        Text(group.ifBlank { "Uncategorized" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    }
+                    items(groupedItems, key = { it.id }) { pantryItem ->
+                        Card(shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(pantryItem.name, fontWeight = FontWeight.SemiBold)
+                                        val detail = listOf(pantryItem.quantity, pantryItem.notes).filter { it.isNotBlank() }.joinToString(" · ")
+                                        if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    OutlinedButton(onClick = { viewModel.removeItem(pantryItem.id) }, enabled = pantryItem.id !in pendingItemIds) { Text("Remove") }
+                                }
+                                PantryCategoryMenu(pantryItem.category.ifBlank { "Uncategorized" }, categories, pantryItem.id !in pendingItemIds, "Change category", {
+                                    if (it != pantryItem.category) viewModel.updateCategory(pantryItem.id, it)
+                                })
                             }
-                            OutlinedButton(onClick = { viewModel.removeItem(item.id) }) { Text("Remove") }
                         }
                     }
                 }
             }
 
-            item {
-                Spacer(Modifier.height(8.dp))
-                Text("Recipe suggestions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text("Suggestions prioritize your pantry and label anything extra to get.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(8.dp))
-                Text("Additional ingredients allowed", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(0, 2, 5, 10).forEach { limit ->
-                        FilterChip(selected = maxExtras == limit, onClick = { maxExtras = limit }, label = { Text(limit.toString()) })
-                    }
-                }
-                Text("Meal type", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(null to "Any", "BREAKFAST" to "Breakfast", "LUNCH" to "Lunch", "DINNER" to "Dinner").forEach { (value, label) ->
-                        FilterChip(selected = mealType == value, onClick = { mealType = value }, label = { Text(label) })
-                    }
-                }
-                Button(onClick = { viewModel.suggestRecipes(maxExtras, mealType) }, enabled = pantryItems.isNotEmpty() && !isSuggesting) {
-                    Text(if (isSuggesting) "Finding recipes..." else "Suggest recipes")
-                }
-                if (isSuggesting) CircularProgressIndicator(Modifier.padding(start = 12.dp))
-            }
+        }
+    }
+}
 
-            itemsIndexed(recipes, key = { index, recipe -> "$index-${recipe.title}" }) { _, recipe ->
-                Card(shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Text(recipe.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(recipe.description, style = MaterialTheme.typography.bodySmall)
-                        Text("From your pantry", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                        if (recipe.ingredientsAvailable.isEmpty()) Text("None", style = MaterialTheme.typography.bodySmall)
-                        recipe.ingredientsAvailable.forEach { Text("• ${it.name}${if (it.quantity.isBlank()) "" else " · ${it.quantity}"}", style = MaterialTheme.typography.bodySmall) }
-                        Text("Additional ingredients", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
-                        if (recipe.ingredientsToGet.isEmpty()) Text("None", style = MaterialTheme.typography.bodySmall)
-                        recipe.ingredientsToGet.forEach { Text("• ${it.name}${if (it.quantity.isBlank()) "" else " · ${it.quantity}"}", style = MaterialTheme.typography.bodySmall) }
-                        if (recipe.instructions.isNotEmpty()) {
-                            Text("Instructions", style = MaterialTheme.typography.labelLarge)
-                            recipe.instructions.forEachIndexed { index, step -> Text("${index + 1}. $step", style = MaterialTheme.typography.bodySmall) }
-                        }
-                        if (recipe.rationale.isNotBlank()) Text(recipe.rationale, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
+@Composable
+private fun PantryCategoryMenu(selected: String, categories: List<String>, enabled: Boolean, label: String, onSelect: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { expanded = true }, enabled = enabled) { Text("$label: $selected") }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            categories.forEach { category ->
+                DropdownMenuItem(text = { Text(category) }, onClick = {
+                    expanded = false
+                    onSelect(category)
+                })
             }
         }
     }

@@ -1,6 +1,8 @@
 package com.fiber.mymeals
 
 import com.fiber.mymeals.data.remote.BackendPantryItemDto
+import com.fiber.mymeals.data.remote.BackendInventoryBudgetDto
+import com.fiber.mymeals.data.remote.BackendPantryCategoryMutation
 import com.fiber.mymeals.data.remote.BackendRecipeSuggestionRequest
 import com.fiber.mymeals.data.remote.BackendRecipeSuggestionResponse
 import kotlinx.serialization.encodeToString
@@ -10,6 +12,32 @@ import org.junit.Test
 
 class PantryApiSerializationTest {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    @Test
+    fun inventoryBudgetUsesServerCountsAndNullableLimit() {
+        val budget = json.decodeFromString<BackendInventoryBudgetDto>(
+            """{"excluded_count":4,"grocery_count":2,"total_count":5,"limit":null,"remaining":null}"""
+        )
+        assertEquals(4, budget.excludedCount)
+        assertEquals(2, budget.groceryCount)
+        assertEquals(5, budget.totalCount)
+        assertEquals(null, budget.limit)
+        assertEquals(null, budget.remaining)
+    }
+
+    @Test
+    fun inventoryBudgetPreservesFiniteLimitAndRemaining() {
+        val budget = json.decodeFromString<BackendInventoryBudgetDto>(
+            """{"excluded_count":4,"grocery_count":2,"total_count":5,"limit":8,"remaining":6}"""
+        )
+        assertEquals(8, budget.limit)
+        assertEquals(6, budget.remaining)
+    }
+
+    @Test
+    fun categoryPatchDoesNotSerializeOtherPantryFields() {
+        assertEquals("""{"category":"Oils & Fats"}""", json.encodeToString(BackendPantryCategoryMutation("Oils & Fats")))
+    }
 
     @Test
     fun pantryAndSuggestionContractsUseBackendFieldNames() {

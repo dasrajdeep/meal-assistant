@@ -34,24 +34,26 @@
 
             {% if user %}
             <nav class="hidden md:flex space-x-6 text-sm font-medium text-gray-700">
-                <a href="/dashboard" class="hover:text-emerald-600 transition">📅 Weekly Plan</a>
+                <a href="/dashboard" class="hover:text-emerald-600 transition">Meal Ideas</a>
                 <a href="/groceries" class="hover:text-emerald-600 transition">🛒 Groceries</a>
                 <a href="/pantry" class="hover:text-emerald-600 transition">Pantry</a>
                 <a href="/meals" class="hover:text-emerald-600 transition">🍽️ Meals</a>
-                <a href="/health-checkins" class="hover:text-emerald-600 transition">♥ Health</a>
-                <a href="/allergies" class="hover:text-emerald-600 transition">Allergies</a>
-                <a href="/preferences" class="hover:text-emerald-600 transition">⚙️ Preferences</a>
+                <a href="/health-checkins" class="hover:text-emerald-600 transition">♥ Health &amp; Allergies</a>
+                <a href="/food-persona" class="hover:text-emerald-600 transition">Food Persona</a>
             </nav>
 
-            <div class="flex items-center space-x-4">
+            <div class="flex items-center gap-2 sm:gap-4">
                 {% if user.photo_url %}
-                <img src="{{ user.photo_url }}" alt="Profile" class="w-9 h-9 rounded-full border border-gray-300">
+                <img src="{{ user.photo_url }}" alt="Profile" class="hidden sm:block w-9 h-9 rounded-full border border-gray-300">
                 {% else %}
-                <div class="w-9 h-9 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold">
+                <div class="hidden sm:flex w-9 h-9 rounded-full bg-emerald-100 text-emerald-700 items-center justify-center font-bold">
                     {{ user.display_name[0] }}
                 </div>
                 {% endif %}
                 <span class="text-sm font-semibold text-gray-800 hidden sm:inline">{{ user.display_name }}</span>
+                {% if debug_available() %}
+                <button type="button" id="debug-toggle" aria-pressed="false" class="text-xs bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-1.5 rounded-md font-medium">Debug off</button>
+                {% endif %}
                 <a href="/logout" class="text-xs bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-1.5 rounded-md transition font-medium">Sign Out</a>
             </div>
             {% else %}
@@ -60,12 +62,120 @@
             </div>
             {% endif %}
         </div>
+        {% if user %}
+        <nav class="md:hidden flex gap-5 overflow-x-auto px-4 pb-3 text-sm font-medium text-gray-700 whitespace-nowrap" aria-label="Main navigation">
+            <a href="/dashboard">Meal Ideas</a><a href="/groceries">Groceries</a><a href="/pantry">Pantry</a><a href="/meals">Meals</a><a href="/health-checkins">Health &amp; Allergies</a><a href="/food-persona">Food Persona</a>
+        </nav>
+        {% endif %}
     </header>
 
     <!-- Main Content -->
     <main class="flex-grow max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
         {% block content %}{% endblock %}
     </main>
+
+    {% if user and debug_available() %}
+    <aside id="debug-panel" class="hidden w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-8" aria-labelledby="debug-title">
+        <div class="border-t border-gray-300 pt-5">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <h2 id="debug-title" class="text-lg font-bold text-gray-900">Model input</h2>
+                <div class="flex gap-2">
+                    <button type="button" id="debug-refresh" class="rounded border border-gray-300 px-3 py-1.5 text-sm">Refresh</button>
+                    <button type="button" id="debug-clear" class="rounded border border-gray-300 px-3 py-1.5 text-sm">Clear</button>
+                </div>
+            </div>
+            <p class="mt-2 text-xs text-gray-600">Prompts may contain your health information. They are kept in server memory for up to 30 minutes.</p>
+            <p id="debug-status" class="mt-2 text-sm text-gray-600" role="status" aria-live="polite"></p>
+            <div id="debug-prompts" class="mt-3 space-y-3"></div>
+        </div>
+    </aside>
+    <script>
+    (() => {
+        const key = 'mymeals-debug-mode';
+        const toggle = document.getElementById('debug-toggle');
+        const panel = document.getElementById('debug-panel');
+        const status = document.getElementById('debug-status');
+        const entries = document.getElementById('debug-prompts');
+        const originalFetch = window.fetch.bind(window);
+        const enabled = () => sessionStorage.getItem(key) === 'on';
+
+        function setVisible() {
+            const active = enabled();
+            toggle.textContent = active ? 'Debug on' : 'Debug off';
+            toggle.setAttribute('aria-pressed', String(active));
+            panel.classList.toggle('hidden', !active);
+        }
+
+        async function debugRequest(method = 'GET') {
+            const response = await originalFetch('/api/debug/prompts', {
+                method, headers: { 'X-MyMeals-Debug': '1' }, cache: 'no-store'
+            });
+            if (!response.ok) throw new Error('Could not access model input. Sign in again.');
+            return response.json();
+        }
+
+        async function refreshPrompts() {
+            if (!enabled()) return;
+            try {
+                const data = await debugRequest();
+                if (!enabled()) return;
+                entries.replaceChildren();
+                for (const prompt of data.prompts) {
+                    const item = document.createElement('details');
+                    item.className = 'border border-gray-200 rounded bg-white p-3';
+                    const title = document.createElement('summary');
+                    title.className = 'cursor-pointer text-sm font-semibold';
+                    title.textContent = `${new Date(prompt.timestamp * 1000).toLocaleString()} | ${prompt.path} | ${prompt.model}`;
+                    item.append(title);
+                    for (const message of prompt.messages) {
+                        const heading = document.createElement('h3');
+                        heading.className = 'mt-3 text-xs font-bold uppercase';
+                        heading.textContent = message.role;
+                        const text = document.createElement('pre');
+                        text.className = 'mt-1 whitespace-pre-wrap break-words text-xs text-gray-700';
+                        text.textContent = message.content;
+                        item.append(heading, text);
+                    }
+                    entries.append(item);
+                }
+                status.textContent = data.prompts.length ? `${data.prompts.length} model input(s)` : 'No model inputs captured yet.';
+            } catch (error) { status.textContent = error.message; }
+        }
+
+        window.fetch = async (input, init = {}) => {
+            const url = new URL(input instanceof Request ? input.url : input, location.href);
+            const capture = enabled() && url.origin === location.origin && url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/debug/');
+            if (!capture) return originalFetch(input, init);
+            const headers = new Headers(input instanceof Request ? input.headers : undefined);
+            new Headers(init.headers).forEach((value, name) => headers.set(name, value));
+            headers.set('X-MyMeals-Debug', '1');
+            try { return await originalFetch(input, { ...init, headers }); }
+            finally { refreshPrompts(); }
+        };
+
+        toggle.addEventListener('click', async () => {
+            if (enabled()) {
+                try { await debugRequest('DELETE'); }
+                catch (error) { status.textContent = error.message; return; }
+                sessionStorage.removeItem(key);
+                entries.replaceChildren();
+                status.textContent = '';
+            } else {
+                sessionStorage.setItem(key, 'on');
+                refreshPrompts();
+            }
+            setVisible();
+        });
+        document.getElementById('debug-refresh').addEventListener('click', refreshPrompts);
+        document.getElementById('debug-clear').addEventListener('click', async () => {
+            try { await debugRequest('DELETE'); await refreshPrompts(); }
+            catch (error) { status.textContent = error.message; }
+        });
+        setVisible();
+        if (enabled()) refreshPrompts();
+    })();
+    </script>
+    {% endif %}
 
     <!-- Footer -->
     <footer class="bg-white border-t border-gray-200 py-6 text-center text-xs text-gray-500">

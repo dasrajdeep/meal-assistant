@@ -1,67 +1,241 @@
 {% extends "base.html" %}
 
-{% block title %}Health Check-ins - MyMeals{% endblock %}
+{% block title %}Health & Allergies - MyMeals{% endblock %}
 
 {% block content %}
-<div class="max-w-4xl mx-auto">
-    <div class="mb-8">
-        <h1 class="text-3xl font-extrabold text-gray-900">Health Check-ins</h1>
-        <p class="mt-1 text-sm text-gray-500">Track how meals affect your energy, digestion, and blood sugar.</p>
+<div class="mx-auto max-w-3xl">
+    <div class="mb-8 text-center">
+        <h1 class="text-3xl font-extrabold text-gray-900">Health &amp; Allergies Tracker</h1>
+        <button type="button" id="open-health" class="mt-4 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700">Log health response</button>
     </div>
-    <form id="health-form" class="mb-8 grid grid-cols-1 gap-3 border-b border-gray-200 pb-6 sm:grid-cols-2" onsubmit="createHealthLog(event)">
-        <input id="health-meal" maxlength="255" placeholder="Meal (optional)" class="rounded-lg border border-gray-300 px-3 py-2 text-sm">
-        <select id="health-digestion" class="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">
-            <option>Normal</option><option>Great</option><option>Bloated</option><option>Cramps</option><option>Acid Reflux</option><option>Heavy</option>
-        </select>
-        <label class="text-sm text-gray-600">Energy
-            <input id="health-energy" type="range" min="1" max="5" value="3" class="mt-2 block w-full accent-emerald-600">
-        </label>
-        <select id="health-sugar" class="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">
-            <option value="">Blood sugar (optional)</option><option>Stable</option><option>Mild Spike</option><option>High Spike</option><option>Crash</option>
-        </select>
-        <input id="health-symptoms" placeholder="Symptoms, separated by commas" class="rounded-lg border border-gray-300 px-3 py-2 text-sm sm:col-span-2">
-        <textarea id="health-notes" rows="2" placeholder="Notes" class="rounded-lg border border-gray-300 px-3 py-2 text-sm sm:col-span-2"></textarea>
-        <div class="sm:col-span-2"><button class="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700">Save check-in</button></div>
-    </form>
-    <p id="health-status" class="hidden mb-4 text-sm" role="status" aria-live="polite"></p>
-    <div class="divide-y divide-gray-200">
-        {% for log in logs %}
-        <article class="py-4">
-            <div class="flex flex-wrap justify-between gap-2"><h2 class="font-semibold text-gray-900">{{ log.meal_title or "Health check-in" }}</h2><span class="text-xs text-gray-500">Energy {{ log.energy_level }}/5 · {{ log.digestion_status }}</span></div>
-            {% if log.symptoms %}<p class="mt-1 text-sm text-gray-600">{{ log.symptoms | join(", ") }}</p>{% endif %}
-            {% if log.feedback_notes %}<p class="mt-1 text-sm text-gray-500">{{ log.feedback_notes }}</p>{% endif %}
-        </article>
-        {% else %}
-        <p class="py-8 text-sm text-gray-500">No health check-ins recorded yet.</p>
-        {% endfor %}
-    </div>
+    <p id="health-status" class="hidden mb-4 text-center text-sm" role="status" aria-live="polite"></p>
+
+    <section id="allergies" aria-labelledby="allergies-heading">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <h2 id="allergies-heading" class="text-lg font-bold text-gray-900">Tracked Allergies &amp; Intolerances</h2>
+            <button type="button" id="open-allergy" class="rounded-lg border border-emerald-700 px-3 py-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50">Add allergy</button>
+        </div>
+        <div class="divide-y divide-gray-200 border-y border-gray-200">
+            {% for allergy in allergies %}
+            <article class="py-4">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <h3 class="font-semibold text-gray-900">{{ allergy.allergen }}</h3>
+                    <span class="text-xs font-semibold {% if allergy.severity == 'SUSPECTED' %}text-amber-700{% else %}text-emerald-700{% endif %}">{{ allergy.severity }}</span>
+                </div>
+                {% if allergy.detected_reason %}<p class="mt-1 text-sm text-gray-600">{{ allergy.detected_reason }}</p>{% endif %}
+                <div class="mt-2 flex flex-wrap justify-end gap-2">
+                    {% if allergy.severity == 'SUSPECTED' %}
+                    <button type="button" onclick="updateAllergy({{ allergy.id }}, 'dismiss')" class="rounded border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50">Dismiss</button>
+                    <button type="button" onclick="updateAllergy({{ allergy.id }}, 'confirm')" class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-700">Confirm exclusion</button>
+                    {% else %}
+                    <button type="button" onclick="updateAllergy({{ allergy.id }}, 'dismiss')" class="rounded border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50">Deactivate</button>
+                    {% endif %}
+                </div>
+            </article>
+            {% else %}
+            <p class="py-6 text-sm text-gray-500">No allergies or intolerances recorded.</p>
+            {% endfor %}
+        </div>
+        <p class="mt-2 text-xs text-gray-500">Suggested triggers are unconfirmed and are not a diagnosis.</p>
+    </section>
+
+    <section class="mt-8" aria-labelledby="responses-heading">
+        <h2 id="responses-heading" class="mb-3 text-lg font-bold text-gray-900">Post-Meal Health Responses</h2>
+        <div class="divide-y divide-gray-200 border-y border-gray-200">
+            {% for log in logs %}
+            <article class="py-4">
+                <div class="flex flex-wrap items-baseline justify-between gap-2">
+                    <h3 class="font-semibold text-gray-900">{{ log.meal_title or 'General Health Check' }}</h3>
+                    <time class="health-time text-xs text-gray-500" data-ts="{{ log.timestamp }}"></time>
+                </div>
+                <p class="mt-1 text-sm text-gray-600">Energy: {{ log.energy_level }}/5 &middot; Digestion: {{ log.digestion_status }}{% if log.blood_sugar_status %} &middot; Sugar: {{ log.blood_sugar_status }}{% endif %}</p>
+                {% if log.blood_sugar_value is not none or log.weight is not none %}<p class="mt-1 text-sm text-gray-600">{% if log.blood_sugar_value is not none %}Glucose: {{ log.blood_sugar_value }} mg/dL{% endif %}{% if log.blood_sugar_value is not none and log.weight is not none %} &middot; {% endif %}{% if log.weight is not none %}Weight: {{ log.weight }}{% endif %}</p>{% endif %}
+                {% if log.symptoms %}<p class="mt-1 text-sm text-amber-700">Symptoms: {{ log.symptoms | join(', ') }}</p>{% endif %}
+                {% if log.feedback_notes %}<p class="mt-1 text-sm text-gray-600">Notes: {{ log.feedback_notes }}</p>{% endif %}
+            </article>
+            {% else %}
+            <p class="py-6 text-sm text-gray-500">No health responses recorded yet.</p>
+            {% endfor %}
+        </div>
+    </section>
 </div>
+
+<dialog id="health-dialog" aria-labelledby="health-dialog-title" class="m-auto w-[calc(100%-2rem)] max-w-xl rounded-lg p-0 shadow-xl backdrop:bg-black/40">
+    <form id="health-form" class="space-y-4 p-5 sm:p-6" onsubmit="createHealthLog(event)">
+        <h2 id="health-dialog-title" class="text-lg font-bold">Log Health Response</h2>
+        <div>
+            <label for="health-meal" class="block text-sm font-semibold">Related meal</label>
+            <select id="health-meal" class="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">
+                <option value="">General health check</option>
+                {% for meal in meals %}<option value="{{ meal.id }}" {% if meal.id == selected_meal_id %}selected{% endif %}>{{ meal.title }}</option>{% endfor %}
+            </select>
+        </div>
+        <div>
+            <label for="health-energy" class="block text-sm font-semibold">Energy level: <output id="energy-value">3</output>/5</label>
+            <input id="health-energy" type="range" min="1" max="5" step="1" value="3" class="mt-2 w-full accent-emerald-600">
+        </div>
+        <div class="grid gap-3 sm:grid-cols-2">
+            <label class="text-sm font-semibold" for="health-digestion">Digestion
+                <select id="health-digestion" class="mt-1 block w-full rounded-lg border border-gray-300 bg-white px-3 py-2 font-normal"><option>Normal</option><option>Great</option><option>Heavy</option><option>Bloated</option><option>Cramps</option><option>Acid Reflux</option></select>
+            </label>
+            <label class="text-sm font-semibold" for="health-sugar">Blood sugar response
+                <select id="health-sugar" class="mt-1 block w-full rounded-lg border border-gray-300 bg-white px-3 py-2 font-normal"><option>Stable</option><option>Mild Spike</option><option>High Spike</option><option>Crash</option></select>
+            </label>
+        </div>
+        <fieldset>
+            <legend class="text-sm font-semibold">Adverse symptoms</legend>
+            <div class="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {% for symptom in ['Bloating', 'Headache', 'Cramps', 'Fatigue', 'Acid Reflux', 'Sugar Spike', 'Nausea', 'Diarrhea'] %}
+                <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="symptom" value="{{ symptom }}" class="rounded accent-emerald-600">{{ symptom }}</label>
+                {% endfor %}
+            </div>
+            <input id="health-other-symptoms" maxlength="1000" placeholder="Other symptoms, separated by commas" class="mt-2 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm">
+        </fieldset>
+        <div class="grid grid-cols-2 gap-3">
+            <label class="text-sm font-semibold" for="health-glucose">Glucose (mg/dL)<input id="health-glucose" type="number" min="0" step="any" class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 font-normal"></label>
+            <label class="text-sm font-semibold" for="health-weight">Weight (lbs/kg)<input id="health-weight" type="number" min="0" step="any" class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 font-normal"></label>
+        </div>
+        <label class="block text-sm font-semibold" for="health-notes">Feedback notes<textarea id="health-notes" rows="2" class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 font-normal"></textarea></label>
+        <p id="health-form-error" class="hidden text-sm text-red-700" role="alert"></p>
+        <div class="flex justify-end gap-3"><button type="button" data-close="health-dialog" class="rounded border border-gray-300 px-4 py-2 text-sm">Cancel</button><button type="submit" class="rounded bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">Save</button></div>
+    </form>
+</dialog>
+
+<dialog id="allergy-dialog" aria-labelledby="allergy-dialog-title" class="m-auto w-[calc(100%-2rem)] max-w-lg rounded-lg p-0 shadow-xl backdrop:bg-black/40">
+    <form id="allergy-form" class="space-y-4 p-5 sm:p-6" onsubmit="addAllergy(event)">
+        <h2 id="allergy-dialog-title" class="text-lg font-bold">Add Known Allergy or Intolerance</h2>
+        <label class="block text-sm font-semibold" for="allergy-name">Allergen / trigger food<input id="allergy-name" required maxlength="255" class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 font-normal"></label>
+        <label class="block text-sm font-semibold" for="allergy-notes">Reaction / reason<input id="allergy-notes" maxlength="1000" class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 font-normal"></label>
+        <p id="allergy-form-error" class="hidden text-sm text-red-700" role="alert"></p>
+        <div class="flex justify-end gap-3"><button type="button" data-close="allergy-dialog" class="rounded border border-gray-300 px-4 py-2 text-sm">Cancel</button><button type="submit" class="rounded bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">Add</button></div>
+    </form>
+</dialog>
 {% endblock %}
 
 {% block scripts %}
 <script>
+const healthStatus = document.getElementById('health-status');
+const healthDialog = document.getElementById('health-dialog');
+const allergyDialog = document.getElementById('allergy-dialog');
+const healthNotice = sessionStorage.getItem('mymeals-health-notice');
+if (healthNotice) {
+    healthStatus.textContent = healthNotice;
+    healthStatus.classList.remove('hidden');
+    sessionStorage.removeItem('mymeals-health-notice');
+}
+document.getElementById('open-health').addEventListener('click', () => healthDialog.showModal());
+document.getElementById('open-allergy').addEventListener('click', () => allergyDialog.showModal());
+{% if selected_meal_id %}healthDialog.showModal();{% endif %}
+document.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => document.getElementById(button.dataset.close).close()));
+document.getElementById('health-energy').addEventListener('input', event => { document.getElementById('energy-value').textContent = event.target.value; });
+document.querySelectorAll('.health-time').forEach(element => {
+    const date = new Date(Number(element.dataset.ts));
+    if (!isNaN(date)) { element.dateTime = date.toISOString(); element.textContent = date.toLocaleString(); }
+});
+
+function showError(element, message) {
+    element.textContent = message;
+    element.classList.remove('hidden');
+}
+function apiError(data, fallback) {
+    return typeof data.detail === 'string' ? data.detail : data.detail?.message || fallback;
+}
+
+async function analyzeRecentHealth() {
+    const [healthResponse, mealsResponse] = await Promise.all([fetch('/api/health-logs'), fetch('/api/meal-logs')]);
+    if (!healthResponse.ok || !mealsResponse.ok) throw new Error('Could not load recent health history.');
+    const [logs, meals] = await Promise.all([healthResponse.json(), mealsResponse.json()]);
+    const mealsById = new Map(meals.map(meal => [meal.id, meal]));
+    const events = [];
+    for (const log of logs.slice(0, 20)) {
+        if (!(log.symptoms?.length || ['Bloated', 'Cramps', 'Acid Reflux', 'Heavy'].includes(log.digestion_status) || log.blood_sugar_status === 'High Spike')) continue;
+        let meal = log.meal_log_id != null ? mealsById.get(log.meal_log_id) : null;
+        if (!meal && log.meal_title) {
+            const matches = meals.filter(item => item.title === log.meal_title);
+            if (matches.length === 1) meal = matches[0];
+        }
+        if (!meal) continue;
+        events.push({meal_title: meal.title, ingredients: meal.ingredients || [], adjustments: meal.adjustments,
+                     symptoms: log.symptoms || [], digestion_status: log.digestion_status,
+                     blood_sugar_status: log.blood_sugar_status, notes: log.feedback_notes || ''});
+    }
+    if (!events.length) return;
+    const response = await fetch('/api/allergies/analyze', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({events})
+    });
+    if (!response.ok) throw new Error('Could not analyze possible triggers.');
+}
+
 async function createHealthLog(event) {
     event.preventDefault();
-    const status = document.getElementById('health-status');
-    const sugar = document.getElementById('health-sugar').value;
+    const button = event.currentTarget.querySelector('button[type="submit"]');
+    const error = document.getElementById('health-form-error');
+    const meal = document.getElementById('health-meal');
+    const glucose = document.getElementById('health-glucose').value;
+    const weight = document.getElementById('health-weight').value;
+    const symptoms = [...document.querySelectorAll('input[name="symptom"]:checked')].map(input => input.value);
+    symptoms.push(...document.getElementById('health-other-symptoms').value.split(',').map(value => value.trim()).filter(Boolean));
+    button.disabled = true;
+    error.classList.add('hidden');
     try {
         const response = await fetch('/api/health-logs', {
             method: 'POST', headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({
-                meal_title: document.getElementById('health-meal').value || null,
+                meal_log_id: meal.value ? Number(meal.value) : null,
+                meal_title: meal.value ? meal.selectedOptions[0].textContent : null,
                 energy_level: Number(document.getElementById('health-energy').value),
                 digestion_status: document.getElementById('health-digestion').value,
-                blood_sugar_status: sugar || null,
-                symptoms: document.getElementById('health-symptoms').value.split(',').map(value => value.trim()).filter(Boolean),
-                feedback_notes: document.getElementById('health-notes').value
+                blood_sugar_status: document.getElementById('health-sugar').value,
+                blood_sugar_value: glucose === '' ? null : Number(glucose),
+                weight: weight === '' ? null : Number(weight),
+                symptoms: [...new Set(symptoms)],
+                feedback_notes: document.getElementById('health-notes').value.trim()
             })
         });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || 'Could not save check-in.');
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(apiError(data, 'Could not save health response.'));
+        if (meal.value && (symptoms.length || ['Bloated', 'Cramps', 'Acid Reflux', 'Heavy'].includes(data.digestion_status) || data.blood_sugar_status === 'High Spike')) {
+            try {
+                await analyzeRecentHealth();
+            } catch (_) {
+                sessionStorage.setItem('mymeals-health-notice', 'Health response saved, but possible trigger analysis was unavailable.');
+            }
+        }
+        const nextPage = new URL(location.href);
+        nextPage.searchParams.delete('meal_id');
+        location.replace(nextPage.pathname + nextPage.search + nextPage.hash);
+    } catch (failure) { showError(error, failure.message); }
+    finally { button.disabled = false; }
+}
+
+async function addAllergy(event) {
+    event.preventDefault();
+    const button = event.currentTarget.querySelector('button[type="submit"]');
+    const error = document.getElementById('allergy-form-error');
+    button.disabled = true;
+    error.classList.add('hidden');
+    try {
+        const response = await fetch('/api/allergies', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({allergen: document.getElementById('allergy-name').value.trim(), severity: 'CONFIRMED', detected_reason: document.getElementById('allergy-notes').value.trim()})
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(apiError(data, 'Could not add allergy.'));
         location.reload();
-    } catch (error) {
-        status.classList.remove('hidden'); status.classList.add('text-red-600'); status.textContent = error.message;
-    }
+    } catch (failure) { showError(error, failure.message); }
+    finally { button.disabled = false; }
+}
+
+async function updateAllergy(id, action) {
+    try {
+        const response = await fetch(`/api/allergies/${id}`, {
+            method: 'PATCH', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(action === 'confirm' ? {severity: 'CONFIRMED'} : {is_active: false})
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(apiError(data, 'Could not update allergy.'));
+        location.reload();
+    } catch (failure) { showError(healthStatus, failure.message); }
 }
 </script>
 {% endblock %}

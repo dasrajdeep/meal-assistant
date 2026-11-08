@@ -1,19 +1,22 @@
 import json
 import logging
 import os
-import string
-import time
+from contextvars import copy_context
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 import requests
+from pydantic import BaseModel
 
 from schemas import (
     GroceryItemDto, PantryItemDto, PlannedMealDto, RecipeIngredientDto,
     RecipeSuggestionDto, RecipeSuggestionRequest, WeeklyPlanDto,
+    PersonaSummary, MealIdeaDto, MealIdeaRequest,
 )
 from config import settings
+from debug_prompts import capture_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +70,7 @@ def _request_openai_json(
     max_completion_tokens: int = 4000,
 ) -> dict:
     try:
+        capture_prompt("gpt-4o", system_prompt, user_prompt)
         response = requests.post(
             "https://api.openai.com/v1/chat/completions",
             headers={"Authorization": f"Bearer {load_openai_api_key()}"},
@@ -246,9 +250,12 @@ def build_history_context(eaten: list[dict], feedback: list[dict], allergies: li
             f"- {item['allergen']} ({item['severity']})" for item in allergies
         ))
     if symptoms:
-        sections.append("Recent symptom check-ins:\n" + "\n".join(
+        sections.append("Recent health check-ins (user-reported, not diagnoses):\n" + "\n".join(
             f"- {item['meal'] or 'Unspecified meal'}: {item['digestion']}"
             + (f"; symptoms: {', '.join(item['symptoms'])}" if item['symptoms'] else "")
+            + (f"; energy: {item['energy']}" if item.get('energy') is not None else "")
+            + (f"; blood sugar status: {item['blood_sugar_status']}" if item.get('blood_sugar_status') else "")
+            + (f"; notes: {item['notes']}" if item.get('notes') else "")
             for item in symptoms
         ))
     if not sections:
@@ -261,209 +268,133 @@ def build_history_context(eaten: list[dict], feedback: list[dict], allergies: li
     )
 
 
-MEALDB_CATALOG_TTL_SECONDS = 86400
-_mealdb_catalog: dict = {"loaded_at": 0.0, "meals": {}}
+MEAL_TYPES = ("BREAKFAST", "LUNCH", "DINNER")
+REQUIRED_SLOTS = [(day, meal_type) for day in range(7) for meal_type in MEAL_TYPES]
+BASKET_CATEGORIES = ("Produce", "Meats & Proteins", "Dairy & Substitutes", "Frozen", "Pantry", "Spices", "Staples", "Oils & Fats", "Snacks/Other")
+DEFAULT_BASKET_SIZE = 30
+EXEMPT_GROCERY_CATEGORIES = {"pantry", "spices", "staples", "oils & fats"}
+# Always allowed in recipes without being on the grocery list.
+FREE_GROCERY_ITEMS = {"water", "salt", "pepper", "black pepper", "ice"}
+MEAL_BATCH_DAYS = [(0, 1), (2, 3), (4, 5), (6,)]
+MAX_MEAL_RETRY_ROUNDS = 2
 
 
-def _mealdb_get(path: str, **params) -> list[dict]:
-    key = os.getenv("THEMEALDB_API_KEY", "").strip() or "1"
-    response = requests.get(f"https://www.themealdb.com/api/json/v1/{key}/{path}", params=params, timeout=20)
-    response.raise_for_status()
-    return response.json().get("meals") or []
+class _BasketItem(BaseModel):
+    name: str
+    quantity: str
+    category: Literal["Produce", "Meats & Proteins", "Dairy & Substitutes", "Frozen", "Pantry", "Spices", "Staples", "Oils & Fats", "Snacks/Other"]
 
 
-def _load_mealdb_catalog() -> dict[str, dict]:
-    """All TheMealDB recipes keyed by id, cached because the API only lists meals by first letter."""
-    if _mealdb_catalog["meals"] and time.time() - _mealdb_catalog["loaded_at"] < MEALDB_CATALOG_TTL_SECONDS:
-        return _mealdb_catalog["meals"]
+class _BasketResponse(BaseModel):
+    summary: str
+    groceries: list[_BasketItem]
+
+
+class _Ingredient(BaseModel):
+    name: str
+    quantity: str
+
+
+class _MealOut(BaseModel):
+    day_of_week: int
+    meal_type: Literal["BREAKFAST", "LUNCH", "DINNER"]
+    title: str
+    description: str
+    ingredients: list[_Ingredient]
+    instructions: list[str]
+    prep_time_minutes: int
+    cook_time_minutes: int
+    servings: int
+    estimated_calories: int
+    estimated_sugar_grams: float
+    estimated_protein_grams: float
+    estimated_carbs_grams: float
+    estimated_fat_grams: float
+    rationale: str
+
+
+class _MealsResponse(BaseModel):
+    summary: str
+    meals: list[_MealOut]
+
+
+def _strict_schema(model: type[BaseModel]) -> dict:
+    """JSON schema in the form OpenAI strict structured outputs require: every property required, no extras."""
+    schema = model.model_json_schema()
+
+    def fix(node):
+        if isinstance(node, list):
+            for item in node:
+                fix(item)
+            return
+        if not isinstance(node, dict):
+            return
+        node.pop("title", None)
+        node.pop("default", None)
+        properties = node.get("properties")
+        if isinstance(properties, dict):
+            node["additionalProperties"] = False
+            node["required"] = list(properties)
+            for sub in properties.values():
+                fix(sub)
+        for key, value in node.items():
+            if key != "properties":
+                fix(value)
+
+    fix(schema)
+    return schema
+
+
+def _request_openai_structured(system_prompt: str, user_prompt: str, model: type[BaseModel], max_completion_tokens: int):
     try:
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            pages = list(pool.map(lambda letter: _mealdb_get("search.php", f=letter), string.ascii_lowercase))
-    except (requests.RequestException, ValueError) as exc:
-        raise PlanGenerationError("TheMealDB recipe search is unavailable. Please try again.") from exc
-    meals = {meal["idMeal"]: meal for page in pages for meal in page}
-    if not meals:
-        raise PlanGenerationError("TheMealDB returned no recipes. Please try again.")
-    _mealdb_catalog.update(loaded_at=time.time(), meals=meals)
-    return meals
+        capture_prompt("gpt-4o", system_prompt, user_prompt)
+        response = requests.post(
+            "https://api.openai.com/v1/chat/completions",
+            headers={"Authorization": f"Bearer {load_openai_api_key()}"},
+            json={
+                "model": "gpt-4o",
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": model.__name__.lstrip("_"), "strict": True, "schema": _strict_schema(model)},
+                },
+                "max_completion_tokens": max_completion_tokens,
+                "temperature": 0.7,
+            },
+            timeout=150,
+        )
+        response.raise_for_status()
+        content = response.json()["choices"][0]["message"].get("content")
+        if not content:
+            raise PlanGenerationError("OpenAI declined the request. Please try again.")
+        return model.model_validate_json(content)
+    except PlanGenerationError:
+        raise
+    except requests.RequestException as exc:
+        detail = exc.response.text[:300] if getattr(exc, "response", None) is not None else ""
+        logger.warning("OpenAI structured request failed: %s %s", exc, detail)
+        raise PlanGenerationError("OpenAI could not complete the request. Please try again.") from exc
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise PlanGenerationError("OpenAI returned invalid data. Please try again.") from exc
 
 
-REQUIRED_SLOTS = [(day, meal_type) for day in range(7) for meal_type in ("BREAKFAST", "LUNCH", "DINNER")]
-MAX_SELECTION_ROUNDS = 3
-
-
-def _as_list(value) -> list[str]:
-    """The model sometimes returns steps or ingredients as one string instead of a list."""
-    if isinstance(value, str):
-        return [line.strip() for line in value.splitlines() if line.strip()]
-    return [str(item) for item in value] if isinstance(value, list) else []
-
-
-def _propose_meal_ideas(
-    preferences_text: str, catalog: dict[str, dict], slots: list[tuple[int, str]], excluded_ids: set[str],
-) -> dict:
-    options = "\n".join(
-        f"{meal['idMeal']}|{meal['strMeal']}|{meal.get('strCategory') or ''}|{meal.get('strArea') or ''}"
-        for meal in catalog.values() if meal.get("strCategory") != "Dessert" and meal["idMeal"] not in excluded_ids
+def _grocery_key(name: str) -> str:
+    """Normalized item key where 'Egg' and 'Eggs' count as one grocery item."""
+    return " ".join(
+        word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+        for word in _ingredient_key(name).split()
     )
-    prompt = f"""Step 1 of 3: suggest meals for a seven-day plan by choosing recipes from the catalog below.
-The week starts Saturday: day_of_week 0 Saturday, 1 Sunday, 2 Monday, 3 Tuesday, 4 Wednesday, 5 Thursday, 6 Friday.
-Return exactly one entry for each of the required slots, each with a different meal_id copied from the catalog
-(format id|name|category|area). Pick suitable recipes for each meal type, fit the user's goal, restrictions, allergies
-and history, never choose a recipe containing a listed allergen, and vary cuisines and main ingredients.
-Required slots (day_of_week, meal_type): {json.dumps(slots)}
-
-User preferences:
-{preferences_text}
-
-Catalog:
-{options}
-
-Return JSON only: {{"summary":"short weekly summary","meals":[{{"day_of_week":0,"meal_type":"BREAKFAST","meal_id":"52771"}}]}}
-"""
-    return _request_openai_json(
-        "You are a careful meal planner. Return valid JSON only.", prompt, max_completion_tokens=4000,
-    )
 
 
-def _mealdb_ingredients(meal: dict) -> list[str]:
-    items = []
-    for number in range(1, 21):
-        name = (meal.get(f"strIngredient{number}") or "").strip()
-        if name:
-            items.append(f"{(meal.get(f'strMeasure{number}') or '').strip()} {name}".strip())
-    return items
+def _key_in(key: str, keys: set[str]) -> bool:
+    return bool(key) and (key in keys or any(len(other) >= 3 and (other in key or key in other) for other in keys))
 
 
-def _summarize_recipe(meal: dict, preferences_text: str) -> dict | None:
-    """Condense a TheMealDB recipe for a meal card; None if it conflicts with the user's restrictions."""
-    ingredients = _mealdb_ingredients(meal)
-    prompt = f"""Step 3 of 3: summarize this recipe for a small meal card.
-Recipe: {meal['strMeal']} ({meal.get('strCategory') or ''}, {meal.get('strArea') or ''})
-Ingredients: {json.dumps(ingredients)}
-Instructions: {(meal.get('strInstructions') or '')[:4000]}
-
-User preferences and restrictions:
-{preferences_text}
-
-Set fits_restrictions to false if the recipe contains any listed allergen or violates a stated dietary restriction.
-Otherwise write a 1-2 sentence description, at most 6 short instruction steps that stay faithful to the recipe,
-and per-serving estimates. Return JSON only: {{"fits_restrictions":true,"description":"...","instructions":["..."],
-"prep_time_minutes":10,"cook_time_minutes":15,"servings":2,"estimated_calories":400,"estimated_sugar_grams":5,
-"estimated_protein_grams":25,"estimated_carbs_grams":35,"estimated_fat_grams":14,"rationale":"why this fits the user"}}
-"""
-    try:
-        summary = _request_openai_json(
-            "You summarize recipes faithfully and never invent ingredients. Return valid JSON only.", prompt,
-            max_completion_tokens=1500,
-        )
-    except PlanGenerationError as exc:
-        logger.warning("Could not summarize recipe %r: %s", meal["strMeal"], exc)
-        return None
-    summary["instructions"] = _as_list(summary.get("instructions"))
-    if summary.get("fits_restrictions") is False or not summary["instructions"] or not ingredients:
-        return None
-    summary["title"] = meal["strMeal"]
-    summary["ingredients"] = ingredients
-    return summary
-
-
-def _build_plan_from_mealdb(preferences_text: str) -> dict:
-    catalog = _load_mealdb_catalog()
-    filled: dict[tuple[int, str], dict] = {}
-    tried_ids: set[str] = set()
-    plan_summary = ""
-
-    # Slots whose recipe was unusable (e.g. contains an allergen) get alternates before any free-form fallback.
-    for _ in range(MAX_SELECTION_ROUNDS):
-        missing = [slot for slot in REQUIRED_SLOTS if slot not in filled]
-        if not missing:
-            break
-        try:
-            ideas = _propose_meal_ideas(preferences_text, catalog, missing, tried_ids)
-        except PlanGenerationError:
-            if not filled:
-                raise
-            break
-        plan_summary = plan_summary or ideas.get("summary") or ""
-        chosen, round_ids = [], set()
-        for idea in ideas.get("meals", []):
-            if not isinstance(idea, dict):
-                continue
-            slot = (idea.get("day_of_week"), str(idea.get("meal_type", "")).upper())
-            meal_id = str(idea.get("meal_id", ""))
-            if (slot not in missing or meal_id not in catalog or meal_id in tried_ids or meal_id in round_ids
-                    or any(slot == picked[0] for picked in chosen)):
-                continue
-            round_ids.add(meal_id)
-            chosen.append((slot, catalog[meal_id]))
-        if not chosen:
-            break
-        tried_ids |= round_ids
-
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            summaries = list(pool.map(lambda item: _summarize_recipe(item[1], preferences_text), chosen))
-        for (slot, _), summary in zip(chosen, summaries):
-            if summary:
-                filled[slot] = {**summary, "day_of_week": slot[0], "meal_type": slot[1]}
-
-    logger.info("Selected %d of %d recipes from TheMealDB", len(filled), len(REQUIRED_SLOTS))
-    return {"summary": plan_summary or "Personalized weekly meal plan", "meals": list(filled.values())}
-
-
-def _clean_groceries(items) -> list[GroceryItemDto]:
-    """Keep usable grocery rows; the model sometimes returns numbers for quantity or null categories."""
-    cleaned = []
-    for item in items if isinstance(items, list) else []:
-        if isinstance(item, dict) and str(item.get("name") or "").strip():
-            cleaned.append(GroceryItemDto(
-                name=str(item["name"]).strip(),
-                quantity=str(item.get("quantity") or "").strip(),
-                category=str(item.get("category") or "Pantry").strip(),
-            ))
-    return cleaned
-
-
-def _consolidate_groceries(meals: list[PlannedMealDto], pantry_items: list[PantryItemDto] = None) -> list[GroceryItemDto]:
-    pantry_context = ""
-    if pantry_items:
-        pantry_list = [{"name": p.name, "quantity": p.quantity} for p in pantry_items]
-        pantry_context = (
-            f"\n\nUser's current pantry stock: {json.dumps(pantry_list)}\n"
-            "INSTRUCTION: Deduct or omit ingredients that the user already has on hand in their pantry. "
-            "Only include ingredients and quantities that the user still needs to purchase."
-        )
-
-    try:
-        result = _request_openai_json(
-            "You build consolidated grocery lists. Return valid JSON only.",
-            "Consolidate these meal ingredients into one weekly grocery list, merging duplicates. Use categories "
-            "Produce, Meats & Proteins, Dairy & Substitutes, Pantry, or Snacks/Other."
-            + pantry_context + "\nMeal ingredients:\n"
-            + json.dumps([{"title": m.title, "ingredients": m.ingredients} for m in meals])
-            + '\nReturn {"groceries":[{"name":"...","quantity":"weekly amount","category":"Produce"}]}.',
-            max_completion_tokens=8000,
-        )
-        groceries = _clean_groceries(result.get("groceries"))
-    except PlanGenerationError as exc:
-        logger.warning("Grocery consolidation failed, using the raw ingredient list: %s", exc)
-        groceries = []
-    if groceries:
-        return groceries
-    # A plan with every ingredient listed is better than failing after all recipes were found.
-    return _clean_groceries([
-        {"name": ingredient} for meal in meals for ingredient in meal.ingredients
-    ])
-
-
-def generate_weekly_plan(
-    preferences,
-    week_start_date: int,
-    history_text: str = "",
-    pantry_items: list[PantryItemDto] = None
-) -> WeeklyPlanDto:
-    load_openai_api_key()
-    preferences_text = "\n".join([
+def _preferences_text(preferences, history_text: str) -> str:
+    text = "\n".join([
         f"Primary goal: {preferences.primary_goal}",
         f"Cuisine: {preferences.native_cuisine or 'Any'}",
         f"Staple foods: {preferences.staple_foods or 'Not specified'}",
@@ -471,97 +402,226 @@ def generate_weekly_plan(
         f"Additional notes and dietary restrictions: {preferences.custom_notes or 'None specified'}",
         f"Daily calorie target: {preferences.daily_calories or 2200}",
     ])
-    if history_text:
-        preferences_text += "\n\n" + history_text
+    return text + ("\n\n" + history_text if history_text else "")
+
+
+def persona_setting(persona, preferences, name: str):
+    legacy = getattr(preferences, name, None)
+    if not isinstance(persona, dict) or name not in persona:
+        return legacy
     try:
-        generated = _build_plan_from_mealdb(preferences_text)
-        plan = WeeklyPlanDto.model_validate({
-            "week_start_date": week_start_date,
-            "summary": generated.get("summary", "Personalized weekly meal plan"),
-            "is_active": True,
-            "meals": generated.get("meals", []),
-            "groceries": [],
+        validated = PersonaSummary.model_validate({
+            "food_preferences": [], "routines": [], "uncertain_hypotheses": [], name: persona[name],
         })
-    except requests.RequestException as exc:
-        raise PlanGenerationError("OpenAI could not generate the plan. Please try again.") from exc
-    except (KeyError, IndexError, TypeError, ValueError) as exc:
-        raise PlanGenerationError("OpenAI returned an invalid meal plan. Please try again.") from exc
+    except ValueError:
+        return legacy
+    value = getattr(validated, name)
+    return value.strip() if isinstance(value, str) else value
 
-    if any(meal.day_of_week not in range(7) for meal in plan.meals):
-        raise PlanGenerationError("OpenAI returned an invalid day in the meal plan. Please try again.")
 
-    expected_meals = {
-        (day, meal_type)
-        for day in range(7)
-        for meal_type in ("BREAKFAST", "LUNCH", "DINNER")
-    }
-    existing_meals = {(meal.day_of_week, meal.meal_type.upper()) for meal in plan.meals}
-    missing_meals = expected_meals - existing_meals
-    if missing_meals:
-        missing_slots = sorted(missing_meals)
-        existing_context = [
-            {
-                "day_of_week": meal.day_of_week,
-                "meal_type": meal.meal_type,
-                "title": meal.title,
-                "ingredients": meal.ingredients,
-            }
-            for meal in plan.meals
-        ]
-        completion_prompt = f"""Complete this personalized weekly meal plan by returning only the missing meal objects.
-The initial response omitted required slots. Return exactly one meal object for each
-missing slot listed below, preserving all existing meals and never repeating a slot.
-Required missing (day_of_week, meal_type) slots: {json.dumps(missing_slots)}
-Existing plan meals for grocery-list context: {json.dumps(existing_context)}
-User preferences:
-{preferences_text}
+def _pantry_keys(pantry_items) -> set[str]:
+    return {key for item in pantry_items or [] if (key := _grocery_key(item.name))}
 
-Return a JSON object with keys "meals" and "groceries". Each missing meal must use
-the full meal schema: day_of_week, meal_type, title, description, ingredients,
-instructions, prep_time_minutes, cook_time_minutes, servings, estimated_calories,
-estimated_sugar_grams, estimated_protein_grams, estimated_carbs_grams,
-estimated_fat_grams, rationale. Recalculate the consolidated grocery
-list for the complete plan, including existing and newly supplied meals.
-"""
-        try:
-            supplement = _request_openai_json(
-                "You complete missing meal-plan entries. Return valid JSON only.",
-                completion_prompt,
-                max_completion_tokens=12000,
-            )
-            supplement_meals = [
-                PlannedMealDto.model_validate({
-                    **item,
-                    "ingredients": _as_list(item.get("ingredients")),
-                    "instructions": _as_list(item.get("instructions")),
-                })
-                for item in supplement.get("meals", [])
-                if isinstance(item, dict)
-            ]
-        except (PlanGenerationError, TypeError, ValueError) as exc:
-            raise PlanGenerationError(
-                "The generated plan was incomplete and could not be completed. Please try again."
-            ) from exc
 
-        supplement_by_slot = {
-            (meal.day_of_week, meal.meal_type.upper()): meal
-            for meal in supplement_meals
-            if (meal.day_of_week, meal.meal_type.upper()) in missing_meals
-        }
-        completed_meals = plan.meals + list(supplement_by_slot.values())
-        completed_slots = {(meal.day_of_week, meal.meal_type.upper()) for meal in completed_meals}
-        if not expected_meals.issubset(completed_slots):
-            still_missing = sorted(expected_meals - completed_slots)
-            raise PlanGenerationError(
-                "The generated plan is still missing required meals: "
-                + ", ".join(f"day {day} {meal_type.lower()}" for day, meal_type in still_missing)
-                + ". Please try again."
-            )
+def inventory_budget(groceries, limit):
+    counted_keys, excluded_keys = set(), set()
+    for item in groceries:
+        if item.is_purchased:
+            continue
+        key = _grocery_key(item.name)
+        if not key:
+            continue
+        category = (item.category or "").strip().casefold()
+        (excluded_keys if category in EXEMPT_GROCERY_CATEGORIES else counted_keys).add(key)
+    excluded_keys.difference_update(counted_keys)
+    return {"excluded_count": len(excluded_keys), "grocery_count": len(counted_keys),
+            "total_count": len(counted_keys | excluded_keys), "limit": limit,
+            "remaining": max(0, limit - len(counted_keys)) if limit is not None else None}
 
-        completed_groceries = _clean_groceries(supplement.get("groceries")) or plan.groceries
-        plan = plan.model_copy(update={"meals": completed_meals, "groceries": completed_groceries})
 
-    if not plan.groceries:
-        plan = plan.model_copy(update={"groceries": _consolidate_groceries(plan.meals, pantry_items)})
+def generate_grocery_basket(
+    preferences, history_text: str = "", pantry_items: list[PantryItemDto] | None = None, persona=None,
+) -> tuple[str, list[GroceryItemDto]]:
+    """Stage 1: a budgeted, health-conscious, cuisine-biased grocery list for the week."""
+    target = persona_setting(persona, preferences, "max_grocery_items") or DEFAULT_BASKET_SIZE
+    pantry_keys = _pantry_keys(pantry_items)
+    load_openai_api_key()
+    pantry = [{"name": item.name, "quantity": item.quantity, "category": item.category} for item in pantry_items or []]
+    prompt = f"""Build a grocery list for one person's week of meals (breakfast, lunch and dinner for 7 days).
+Suggest grocery items, ordered from most to least important. Only categories other than Pantry, Spices, Staples,
+and Oils & Fats count toward the limit of {target} distinct items; items in those four categories are exempt.
+Treat spices, rice and other staples, oils and ghee already in the pantry as lasting ingredients to use, not
+items to replenish automatically. Classify new spices as Spices, rice and dry staples as Staples, and oils and
+ghee as Oils & Fats. Choose versatile
+ingredients that combine into many different meals so a small list covers the whole week, and give weekly quantities.
+Follow the current persona for food preferences and routines, support the user's goals, never
+include listed allergens, and avoid ingredients plausibly linked to reported symptoms. Do not include salt, pepper or
+water, and leave out anything the user already has in their pantry.
+Pantry stock: {json.dumps(pantry)}
 
-    return plan
+Legacy saved food details and history (context only when a current persona is available):
+{_preferences_text(preferences, history_text)}
+
+Current persona (supersedes conflicting legacy food details and older history; active allergies always override it):
+{json.dumps(persona or {})}
+
+Categories: {', '.join(BASKET_CATEGORIES)}. The summary is one sentence about the week's approach."""
+    result = _request_openai_structured(
+        "You are a careful, budget-minded nutrition planner.", prompt, _BasketResponse, max_completion_tokens=4000,
+    )
+
+    seen, items, counted_keys = set(), [], set()
+    for item in result.groceries:
+        key = _grocery_key(item.name)
+        if not key or key in seen or key in FREE_GROCERY_ITEMS or _key_in(key, pantry_keys):
+            continue
+        category = (item.category or "").strip().casefold()
+        if category not in EXEMPT_GROCERY_CATEGORIES and len(counted_keys) >= target:
+            continue
+        seen.add(key)
+        items.append(GroceryItemDto(name=item.name.strip(), quantity=item.quantity.strip(), category=item.category))
+        if category not in EXEMPT_GROCERY_CATEGORIES:
+            counted_keys.add(key)
+    if not items:
+        raise PlanGenerationError("OpenAI returned an empty grocery list. Please try again.")
+    return result.summary or "Grocery list for the week", items
+
+
+def generate_persona(preferences, history_text: str, feedback: list[str]) -> PersonaSummary:
+    prompt = f"""Summarize food preferences and routines from this user's data. List uncertain observations only
+as explicitly uncertain hypotheses. Never infer or state medical diagnoses or allergies as facts. Do not prescribe.
+Treat the saved food details as the initial persona. Persona notes are newest first; newer explicit notes
+supersede conflicting older notes, previous generated persona, and saved food details. Use the previous generated
+persona as a baseline for details not changed by newer notes. Preserve active allergies as separate authoritative records.
+Derive max_grocery_items (integer 5 to 200 or null) and venue_search_area (city or ZIP, at most 255 characters,
+or null) from those same sources. Preserve saved settings unless newer notes change or clear them. Use null when
+no setting is specified or the user clears it. Do not invent a location or change allergy records.
+Saved food details: {_preferences_text(preferences, history_text)}
+Grocery list size limit: {getattr(preferences, 'max_grocery_items', None) or 'not specified'}
+Eating-out search area: {getattr(preferences, 'venue_search_area', '') or 'not specified'}
+User persona notes, newest first: {json.dumps(feedback)}"""
+    return _request_openai_structured("You summarize food preferences, not medical diagnoses.", prompt, PersonaSummary, 1500)
+
+
+def generate_meal_idea(preferences, pantry_items, history_text: str, request: MealIdeaRequest, persona=None) -> MealIdeaDto:
+    inventory = { _ingredient_key(item.name): item.name for item in pantry_items if _ingredient_key(item.name) }
+    allowed = set(inventory) | {"water", "salt", "pepper", "black pepper"}
+    prompt = f"""Create exactly one {request.meal_type} meal. Use only these pantry ingredients and water, salt,
+pepper or black pepper. Every ingredient name must exactly match a pantry name or one of those basics. Do not invent
+ingredients or claim allergy safety is verified. Provide quantities, instructions, estimated nutrition and rationale.
+Pantry: {json.dumps([{'name': item.name, 'quantity': item.quantity} for item in pantry_items])}
+Active allergies are authoritative over the persona and optional request. The current persona supersedes
+conflicting legacy food details and older history; use those details only as context when a persona is available:
+{_preferences_text(preferences, history_text)}
+Current persona: {json.dumps(persona or {})}
+Optional request: {request.request or 'none'}"""
+    for _ in range(2):
+        result = _request_openai_structured("You are a careful meal planner. Respect the provided inventory and allergies.", prompt, MealIdeaDto, 2000)
+        if (result.meal_type == request.meal_type and result.ingredients and result.instructions
+                and all(_ingredient_key(ingredient.name) in allowed for ingredient in result.ingredients)):
+            return result
+        prompt += "\nThe previous result used unavailable ingredients or an incorrect meal type. Use exact pantry names only."
+    raise PlanGenerationError("Could not generate an idea using only the available pantry ingredients. Please try again.")
+
+
+def _meal_batch_prompt(slots, grocery_text: str, extras: list[str], preferences_text: str, rejected: dict) -> str:
+    rejection_notes = ""
+    if rejected:
+        rejection_notes = "\nPrevious attempts for these slots were rejected for using ingredients that are not on the list:\n" + \
+            json.dumps({f"{day}:{meal_type}": names for (day, meal_type), names in rejected.items()})
+    return f"""Step 2 of 2: write recipes for these meal slots using ONLY the grocery list below.
+Slots (day_of_week, meal_type); day_of_week 0 is Saturday through 6 Friday: {json.dumps(slots)}
+
+Grocery list (name | weekly quantity):
+{grocery_text}
+Always available without being on the list: {json.dumps(extras)}
+
+Rules:
+- Every ingredient name must be copied exactly from the grocery list or the always-available items. Never use any other ingredient.
+- The whole week (21 meals) shares this list, so reuse items across meals and keep per-meal quantities modest enough
+  that the weekly quantities are not exceeded.
+- Follow the current persona for food preferences and routines, never use listed allergens, and avoid ingredients
+    linked to reported symptoms. Make no medical claims.
+- Give each meal a distinct dish name, at most 5 short instruction steps, and per-serving nutrition estimates.
+{rejection_notes}
+
+Current persona supersedes conflicting legacy food details and older history; active allergies always override it.
+Legacy food details and history:
+{preferences_text}"""
+
+
+def _validated_meal(raw: _MealOut, allowed: set[str]) -> tuple[PlannedMealDto | None, list[str]]:
+    unmatched = [item.name for item in raw.ingredients if not _key_in(_grocery_key(item.name), allowed)]
+    if unmatched or not raw.instructions or not raw.ingredients:
+        return None, unmatched
+    return PlannedMealDto(
+        day_of_week=raw.day_of_week, meal_type=raw.meal_type, title=raw.title, description=raw.description,
+        ingredients=[f"{item.quantity} {item.name}".strip() for item in raw.ingredients],
+        instructions=raw.instructions, prep_time_minutes=raw.prep_time_minutes, cook_time_minutes=raw.cook_time_minutes,
+        servings=raw.servings, estimated_calories=raw.estimated_calories,
+        estimated_sugar_grams=raw.estimated_sugar_grams, estimated_protein_grams=raw.estimated_protein_grams,
+        estimated_carbs_grams=raw.estimated_carbs_grams, estimated_fat_grams=raw.estimated_fat_grams,
+        rationale=raw.rationale,
+    ), []
+
+
+def plan_meals_from_groceries(
+    preferences, groceries: list[GroceryItemDto], history_text: str = "", pantry_items: list[PantryItemDto] | None = None,
+    persona=None,
+) -> tuple[str, list[PlannedMealDto]]:
+    """Stage 2: 21 recipes built only from the user's current (possibly edited) grocery list."""
+    load_openai_api_key()
+    if not groceries:
+        raise PlanGenerationError("Add items to your grocery list before planning meals.")
+    allowed = {_grocery_key(item.name) for item in groceries} | FREE_GROCERY_ITEMS | _pantry_keys(pantry_items)
+    allowed.discard("")
+    grocery_text = "\n".join(f"{item.name} | {item.quantity}" for item in groceries)
+    extras = sorted(FREE_GROCERY_ITEMS) + [item.name for item in pantry_items or []]
+    preferences_text = _preferences_text(preferences, history_text) + "\nCurrent persona: " + json.dumps(persona or {})
+
+    def run(slot_groups: list[list[tuple[int, str]]], rejected: dict) -> list[_MealsResponse | None]:
+        def one(slots):
+            prompt = _meal_batch_prompt(slots, grocery_text, extras, preferences_text, {s: rejected[s] for s in slots if s in rejected})
+            try:
+                return _request_openai_structured(
+                    "You are a careful chef and nutrition planner.", prompt, _MealsResponse, max_completion_tokens=9000,
+                )
+            except PlanGenerationError as exc:
+                logger.warning("Meal batch failed: %s", exc)
+                return None
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(copy_context().run, one, slots) for slots in slot_groups]
+            return [future.result() for future in futures]
+
+    valid: dict[tuple[int, str], PlannedMealDto] = {}
+    rejected: dict[tuple[int, str], list[str]] = {}
+    summary = ""
+    groups = [[s for s in REQUIRED_SLOTS if s[0] in days] for days in MEAL_BATCH_DAYS]
+    for round_number in range(MAX_MEAL_RETRY_ROUNDS + 1):
+        if round_number:
+            missing = [slot for slot in REQUIRED_SLOTS if slot not in valid]
+            if not missing:
+                break
+            groups = [missing]
+        for slots, response in zip(groups, run(groups, rejected)):
+            if not response:
+                continue
+            summary = summary or response.summary
+            for raw in response.meals:
+                slot = (raw.day_of_week, raw.meal_type)
+                if slot not in slots or slot in valid:
+                    continue
+                meal, unmatched = _validated_meal(raw, allowed)
+                if meal:
+                    valid[slot] = meal
+                elif unmatched:
+                    rejected[slot] = unmatched
+
+    if not valid:
+        raise PlanGenerationError("Could not plan meals from this grocery list. Add a few more items and try again.")
+    # Repeating a planned meal keeps the plan within the list when the model could not cover a slot.
+    for slot in REQUIRED_SLOTS:
+        if slot not in valid:
+            donors = [meal for key, meal in valid.items() if key[1] == slot[1]] or list(valid.values())
+            valid[slot] = donors[slot[0] % len(donors)].model_copy(update={"day_of_week": slot[0], "meal_type": slot[1]})
+    return summary or "Meals planned from your grocery list", [valid[slot] for slot in REQUIRED_SLOTS]

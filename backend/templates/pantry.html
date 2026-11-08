@@ -3,56 +3,56 @@
 {% block title %}Pantry - MyMeals{% endblock %}
 
 {% block content %}
+{% set standard_categories = ['Pantry', 'Produce', 'Meats & Proteins', 'Dairy & Substitutes', 'Frozen', 'Other', 'Spices', 'Staples', 'Oils & Fats'] %}
+{% set stored_categories = pantry_items | map(attribute='category') | unique(case_sensitive=true) | list %}
 <div class="max-w-5xl mx-auto">
     <div class="mb-8 flex flex-wrap items-end justify-between gap-4">
         <div>
             <h1 class="text-3xl font-extrabold text-gray-900">Pantry</h1>
-            <p class="mt-1 text-sm text-gray-500">Keep an inventory and get recipe ideas based on what you have.</p>
+            <p class="mt-1 text-sm text-gray-500">Keep track of ingredients on hand.</p>
         </div>
-        <form id="suggest-form" class="flex flex-wrap items-end gap-3" onsubmit="suggestRecipes(event)">
-            <label class="text-xs font-medium text-gray-600">Extra ingredients allowed
-                <select id="extra-limit" class="mt-1 block rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">
-                    <option value="0">None</option><option value="2">Up to 2</option><option value="5" selected>Up to 5</option><option value="10">Up to 10</option>
-                </select>
-            </label>
-            <label class="text-xs font-medium text-gray-600">Meal type
-                <select id="meal-type" class="mt-1 block rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">
-                    <option value="">Any</option><option>BREAKFAST</option><option>LUNCH</option><option>DINNER</option><option>SNACK</option>
-                </select>
-            </label>
-            <button type="submit" {% if not pantry_items %}disabled{% endif %} class="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">Suggest recipes</button>
-        </form>
     </div>
 
     <form id="pantry-form" class="mb-6 grid grid-cols-1 gap-3 border-b border-gray-200 pb-6 sm:grid-cols-2 lg:grid-cols-5" onsubmit="addPantryItem(event)">
         <input id="item-name" required maxlength="255" placeholder="Ingredient" class="rounded-lg border border-gray-300 px-3 py-2 text-sm">
         <input id="item-quantity" maxlength="100" placeholder="Quantity (optional)" class="rounded-lg border border-gray-300 px-3 py-2 text-sm">
-        <select id="item-category" class="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"><option>Pantry</option><option>Produce</option><option>Meats &amp; Proteins</option><option>Dairy &amp; Substitutes</option><option>Frozen</option><option>Other</option></select>
+        <select id="item-category" aria-label="Category" class="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">
+            {% for category in standard_categories %}<option value="{{ category }}">{{ category }}</option>{% endfor %}
+            {% for category in stored_categories if category and category not in standard_categories %}<option value="{{ category }}">{{ category }}</option>{% endfor %}
+        </select>
         <input id="item-notes" maxlength="1000" placeholder="Notes (optional)" class="rounded-lg border border-gray-300 px-3 py-2 text-sm">
         <button class="rounded-lg border border-emerald-700 px-4 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-50">Add ingredient</button>
     </form>
     <p id="status" class="hidden mb-5 text-sm" role="status" aria-live="polite"></p>
 
-    <div class="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+    <div>
         <section>
             <div class="mb-3 flex items-baseline justify-between"><h2 class="text-lg font-bold text-gray-900">On hand</h2><span class="text-xs text-gray-500">{{ pantry_items|length }} items</span></div>
-            <div class="divide-y divide-gray-200 border-y border-gray-200">
-                {% for item in pantry_items %}
-                <article class="flex items-center justify-between gap-4 py-3" data-item-id="{{ item.id }}">
+            {% for category in stored_categories %}
+            <section class="border-t border-gray-200 py-3">
+                <h3 class="text-sm font-bold text-gray-700">{{ category or 'Uncategorized' }}</h3>
+                <div class="divide-y divide-gray-200">
+                {% for item in pantry_items | selectattr('category', 'equalto', category) %}
+                <article class="flex flex-wrap items-center justify-between gap-4 py-3" data-item-id="{{ item.id }}">
                     <div class="min-w-0">
-                        <h3 class="font-semibold text-gray-900">{{ item.name }}</h3>
-                        <p class="text-xs text-gray-500">{{ item.category }}{% if item.quantity %} · {{ item.quantity }}{% endif %}{% if item.notes %} · {{ item.notes }}{% endif %}</p>
+                        <h4 class="font-semibold text-gray-900">{{ item.name }}</h4>
+                        <p class="text-xs text-gray-500">{% if item.quantity %}{{ item.quantity }}{% endif %}{% if item.quantity and item.notes %} · {% endif %}{% if item.notes %}{{ item.notes }}{% endif %}</p>
                     </div>
-                    <button type="button" onclick="deletePantryItem({{ item.id }})" aria-label="Remove {{ item.name }}" title="Remove ingredient" class="rounded-md px-2 py-1 text-sm text-gray-500 hover:bg-red-50 hover:text-red-700">Remove</button>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <select aria-label="Category for {{ item.name }}" data-previous-category="{{ item.category or '' }}" onchange="updatePantryCategory({{ item.id }}, this)" class="max-w-full rounded-md border border-gray-300 bg-white px-2 py-1 text-sm text-gray-700 disabled:opacity-60">
+                            {% if not item.category %}<option value="" selected>Uncategorized</option>{% endif %}
+                            {% for option in standard_categories %}<option value="{{ option }}" {% if item.category == option %}selected{% endif %}>{{ option }}</option>{% endfor %}
+                            {% for option in stored_categories if option and option not in standard_categories %}<option value="{{ option }}" {% if item.category == option %}selected{% endif %}>{{ option }}</option>{% endfor %}
+                        </select>
+                        <button type="button" onclick="deletePantryItem({{ item.id }})" aria-label="Remove {{ item.name }}" title="Remove ingredient" class="rounded-md px-2 py-1 text-sm text-gray-500 hover:bg-red-50 hover:text-red-700">Remove</button>
+                    </div>
                 </article>
-                {% else %}
-                <p class="py-8 text-sm text-gray-500">Add a few ingredients to start getting recipe ideas.</p>
                 {% endfor %}
-            </div>
-        </section>
-        <section>
-            <div class="mb-3 flex items-baseline justify-between"><h2 class="text-lg font-bold text-gray-900">Recipe ideas</h2><span id="suggestion-summary" class="text-xs text-gray-500"></span></div>
-            <div id="suggestions" class="space-y-5"><p class="border-y border-gray-200 py-8 text-sm text-gray-500">Suggestions will appear here.</p></div>
+                </div>
+            </section>
+            {% else %}
+            <p class="border-t border-gray-200 py-8 text-sm text-gray-500">Add ingredients to start building your pantry.</p>
+            {% endfor %}
         </section>
     </div>
 </div>
@@ -67,6 +67,14 @@ function showPantryError(message) {
     pantryStatus.textContent = message;
 }
 
+async function pantryRequest(url, options, fallback) {
+    const response = await fetch(url, options);
+    if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        throw new Error(typeof data?.detail === 'string' ? data.detail : fallback);
+    }
+}
+
 async function addPantryItem(event) {
     event.preventDefault();
     const payload = {
@@ -76,82 +84,30 @@ async function addPantryItem(event) {
         notes: document.getElementById('item-notes').value.trim()
     };
     try {
-        const response = await fetch('/api/pantry', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || 'Could not save ingredient.');
+        await pantryRequest('/api/pantry', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)}, 'Could not save ingredient.');
         location.reload();
-    } catch (error) { showPantryError(error.message); }
+    } catch (error) { showPantryError(error instanceof TypeError ? 'Could not save ingredient. Please try again.' : error.message); }
+}
+
+async function updatePantryCategory(id, select) {
+    pantryStatus.classList.add('hidden');
+    select.disabled = true;
+    try {
+        await pantryRequest(`/api/pantry/${id}`, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({category: select.value})}, 'Could not update category.');
+        location.reload();
+    } catch (error) {
+        select.value = select.dataset.previousCategory;
+        select.disabled = false;
+        showPantryError(error instanceof TypeError ? 'Could not update category. Please try again.' : error.message);
+    }
 }
 
 async function deletePantryItem(id) {
     try {
-        const response = await fetch(`/api/pantry/${id}`, {method: 'DELETE'});
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || 'Could not remove ingredient.');
+        await pantryRequest(`/api/pantry/${id}`, {method: 'DELETE'}, 'Could not remove ingredient.');
         location.reload();
-    } catch (error) { showPantryError(error.message); }
+    } catch (error) { showPantryError(error instanceof TypeError ? 'Could not remove ingredient. Please try again.' : error.message); }
 }
 
-async function suggestRecipes(event) {
-    event.preventDefault();
-    const container = document.getElementById('suggestions');
-    const button = event.currentTarget.querySelector('button[type="submit"]');
-    button.disabled = true;
-    container.innerHTML = '<p class="border-y border-gray-200 py-8 text-sm text-gray-500">Finding recipes for your pantry...</p>';
-    try {
-        const response = await fetch('/api/recipes/suggest', {
-            method: 'POST', headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({count: 5, max_additional_ingredients: Number(document.getElementById('extra-limit').value), meal_type: document.getElementById('meal-type').value || null})
-        });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || 'Could not suggest recipes.');
-        renderSuggestions(data.recipes || []);
-    } catch (error) {
-        container.innerHTML = '';
-        showPantryError(error.message);
-    } finally { button.disabled = false; }
-}
-
-function renderSuggestions(recipes) {
-    const container = document.getElementById('suggestions');
-    document.getElementById('suggestion-summary').textContent = `${recipes.length} ideas`;
-    container.replaceChildren();
-    for (const recipe of recipes) {
-        const card = document.createElement('article');
-        card.className = 'border-y border-gray-200 py-5';
-        const title = document.createElement('h3');
-        title.className = 'font-bold text-gray-900';
-        title.textContent = recipe.title;
-        const subtitle = document.createElement('p');
-        subtitle.className = 'mt-1 text-sm text-gray-600';
-        subtitle.textContent = recipe.description;
-        card.append(title, subtitle);
-        appendIngredientList(card, 'From your pantry', recipe.ingredients_available);
-        appendIngredientList(card, 'Additional ingredients', recipe.ingredients_to_get);
-        if (recipe.instructions?.length) {
-            const steps = document.createElement('ol');
-            steps.className = 'mt-3 list-decimal space-y-1 pl-5 text-sm text-gray-700';
-            for (const instruction of recipe.instructions) {
-                const li = document.createElement('li'); li.textContent = instruction; steps.append(li);
-            }
-            card.append(steps);
-        }
-        if (recipe.rationale) {
-            const rationale = document.createElement('p'); rationale.className = 'mt-3 text-xs text-gray-500'; rationale.textContent = recipe.rationale; card.append(rationale);
-        }
-        container.append(card);
-    }
-}
-
-function appendIngredientList(card, heading, ingredients) {
-    const section = document.createElement('div'); section.className = 'mt-3';
-    const label = document.createElement('h4'); label.className = 'text-xs font-bold uppercase text-gray-700'; label.textContent = heading; section.append(label);
-    const list = document.createElement('ul'); list.className = 'mt-1 space-y-1 text-sm text-gray-600';
-    for (const ingredient of ingredients || []) {
-        const item = document.createElement('li'); item.textContent = `${ingredient.name}${ingredient.quantity ? ` · ${ingredient.quantity}` : ''}`; list.append(item);
-    }
-    if (!ingredients?.length) { const empty = document.createElement('li'); empty.textContent = 'None'; list.append(empty); }
-    section.append(list); card.append(section);
-}
 </script>
 {% endblock %}
