@@ -210,6 +210,7 @@ class BackendApiTests(unittest.TestCase):
         migrate_inventory(legacy)
         with legacy.connect() as connection:
             self.assertEqual(connection.execute(text("SELECT transferred_to_pantry FROM grocery_items ORDER BY id")).scalars().all(), [1, 0])
+            self.assertEqual(connection.execute(text("SELECT is_manual FROM grocery_items ORDER BY id")).scalars().all(), [0, 0])
             self.assertEqual(connection.execute(text("SELECT version FROM pantry_items")).scalar_one(), 1)
         legacy.dispose()
 
@@ -437,6 +438,8 @@ class BackendApiTests(unittest.TestCase):
         prompt = structured.call_args.args[1]
         for value in ("Rice", "Peanuts", "Old meal", "Warm", "authoritative"):
             self.assertIn(value.lower(), prompt.lower())
+        self.assertIn("prioritize and satisfy this request", prompt)
+        self.assertIn("user request supersedes conflicting persona food preferences", prompt)
         self.assertEqual(len(self.client.get("/api/meal-logs", headers=headers).json()), 1)
         self.assertEqual(self.client.get("/api/pantry", headers=headers).json()[0]["quantity"], "1 bag")
         with patch("plan_generation._request_openai_structured", return_value=bad) as structured:
@@ -1573,6 +1576,148 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(fetched_data["summary"], "Mediterranean Muscle Plan")
         self.assertEqual(len(fetched_data["groceries"]), 1)
         self.assertEqual(fetched_data["groceries"][0]["name"], "Eggs")
+
+    @patch("plan_generation.load_openai_api_key", return_value="test-key")
+    @patch("plan_generation._request_openai_structured")
+    def test_regenerating_grocery_list_preserves_manual_items_and_respects_budget(self, structured, _key):
+        import time
+        import plan_generation as pg
+
+        headers = {"Authorization": "Bearer mock-token-manualpreserve@example.com"}
+        self.client.put("/api/user/preferences", json={"max_grocery_items": 5}, headers=headers)
+        week_start = int(time.time() * 1000)
+
+        # First generation creates AI items (is_manual=False)
+        structured.return_value = pg._BasketResponse(summary="Initial week", groceries=[
+            pg._BasketItem(name="Spinach", quantity="2 bags", category="Produce"),
+            pg._BasketItem(name="Chicken", quantity="2 lb", category="Meats & Proteins"),
+        ])
+        first = self.client.post(
+            "/api/plans/generate",
+            json={"force_regenerate": True, "week_start_date": week_start},
+            headers=headers,
+        )
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertTrue(all(not g["is_manual"] for g in first.json()["groceries"]))
+
+        # Add manual items: one unchecked, one checked off
+        added_avocados = self.client.post(
+            "/api/plans/current/groceries",
+            json={"name": "Avocados", "quantity": "4", "category": "Produce"},
+            headers=headers,
+        ).json()
+        self.assertTrue(added_avocados["is_manual"])
+
+        added_coffee = self.client.post(
+            "/api/plans/current/groceries",
+            json={"name": "Coffee Beans", "quantity": "1 bag", "category": "Snacks/Other"},
+            headers=headers,
+        ).json()
+        self.assertEqual(
+            self.client.post(
+                f"/api/groceries/{added_coffee['id']}/purchase",
+                json={"is_purchased": True},
+                headers=headers,
+            ).status_code,
+            200,
+        )
+
+        # Regenerate: AI returns duplicate "Avocado" plus 6 other counted items (limit is 5 total counted)
+        structured.return_value = pg._BasketResponse(summary="Regenerated week", groceries=[
+            pg._BasketItem(name="Avocado", quantity="1", category="Produce"),
+            pg._BasketItem(name="Broccoli", quantity="2 heads", category="Produce"),
+            pg._BasketItem(name="Salmon", quantity="1.5 lb", category="Meats & Proteins"),
+            pg._BasketItem(name="Eggs", quantity="1 dozen", category="Dairy & Substitutes"),
+            pg._BasketItem(name="Blueberries", quantity="1 pint", category="Produce"),
+            pg._BasketItem(name="Carrots", quantity="1 bag", category="Produce"),
+        ])
+        regenerated = self.client.post(
+            "/api/plans/generate",
+            json={"force_regenerate": True, "week_start_date": week_start},
+            headers=headers,
+        )
+        self.assertEqual(regenerated.status_code, 200, regenerated.text)
+        groceries = regenerated.json()["groceries"]
+        by_name = {g["name"]: g for g in groceries}
+
+        # Old generated items replaced
+        self.assertNotIn("Spinach", by_name)
+        self.assertNotIn("Chicken", by_name)
+        # Manual "Avocados" preserved with user quantity & is_manual=True, AI duplicate "Avocado" skipped
+        self.assertIn("Avocados", by_name)
+        self.assertNotIn("Avocado", by_name)
+        self.assertEqual(by_name["Avocados"]["quantity"], "4")
+        self.assertTrue(by_name["Avocados"]["is_manual"])
+        self.assertFalse(by_name["Avocados"]["is_purchased"])
+        # Checked manual item preserved in same week without re-transferring to pantry
+        self.assertIn("Coffee Beans", by_name)
+        self.assertTrue(by_name["Coffee Beans"]["is_manual"])
+        self.assertTrue(by_name["Coffee Beans"]["is_purchased"])
+        self.assertTrue(by_name["Coffee Beans"]["transferred_to_pantry"])
+        # Budget of 5 unpurchased counted items respected (1 manual Avocados + 4 generated; Carrots capped)
+        unpurchased = [g for g in groceries if not g["is_purchased"]]
+        self.assertEqual(len(unpurchased), 5)
+        self.assertNotIn("Carrots", by_name)
+        self.assertIn("Avocados", structured.call_args.args[1])
+
+    @patch("routers.api.generate_grocery_basket")
+    def test_new_week_and_pre_generation_preserve_unpurchased_manual_items(self, basket):
+        import time
+        from schemas import GroceryItemDto
+
+        day_ms = 86400000
+        now_ms = int(time.time() * 1000)
+        this_week = now_ms - (now_ms % day_ms)
+        last_week = this_week - 7 * day_ms
+
+        # 1. Adding a manual item before any plan exists creates a GROCERIES list and subsequent generate preserves it
+        fresh_headers = {"Authorization": "Bearer mock-token-manualfirst@example.com"}
+        pre_added = self.client.post(
+            "/api/plans/current/groceries",
+            json={"name": "Almond Milk", "quantity": "2 cartons", "category": "Dairy & Substitutes"},
+            headers=fresh_headers,
+        )
+        self.assertEqual(pre_added.status_code, 200, pre_added.text)
+        self.assertTrue(pre_added.json()["is_manual"])
+
+        basket.return_value = ("Fresh week", [
+            GroceryItemDto(name="Oats", quantity="1 tub", category="Staples"),
+            GroceryItemDto(name="Almond Milk", quantity="1 carton", category="Dairy & Substitutes"),
+        ])
+        generated = self.client.post("/api/plans/generate", json={"week_start_date": this_week}, headers=fresh_headers)
+        self.assertEqual(generated.status_code, 200, generated.text)
+        items = generated.json()["groceries"]
+        self.assertEqual([g["name"] for g in items], ["Almond Milk", "Oats"])
+        self.assertEqual(items[0]["quantity"], "2 cartons")
+        self.assertTrue(items[0]["is_manual"])
+        self.assertFalse(items[1]["is_manual"])
+
+        # 2. Rolling over from last week preserves unpurchased manual items but drops last week's purchased manual items
+        rollover_headers = {"Authorization": "Bearer mock-token-manualrollover@example.com"}
+        basket.return_value = ("Last week", [GroceryItemDto(name="Rice", quantity="1 kg", category="Pantry")])
+        self.client.post("/api/plans/generate", json={"week_start_date": last_week}, headers=rollover_headers)
+        kept = self.client.post(
+            "/api/plans/current/groceries",
+            json={"name": "Dark Chocolate", "quantity": "2 bars", "category": "Snacks/Other"},
+            headers=rollover_headers,
+        ).json()
+        bought = self.client.post(
+            "/api/plans/current/groceries",
+            json={"name": "Dish Soap", "quantity": "1", "category": "Snacks/Other"},
+            headers=rollover_headers,
+        ).json()
+        self.client.post(f"/api/groceries/{bought['id']}/purchase", json={"is_purchased": True}, headers=rollover_headers)
+
+        basket.return_value = ("This week", [GroceryItemDto(name="Lentils", quantity="1 bag", category="Staples")])
+        rolled = self.client.post("/api/plans/generate", json={"week_start_date": this_week}, headers=rollover_headers)
+        self.assertEqual(rolled.status_code, 200, rolled.text)
+        rolled_items = {g["name"]: g for g in rolled.json()["groceries"]}
+        self.assertIn("Dark Chocolate", rolled_items)
+        self.assertTrue(rolled_items["Dark Chocolate"]["is_manual"])
+        self.assertEqual(rolled_items["Dark Chocolate"]["quantity"], kept["quantity"])
+        self.assertIn("Lentils", rolled_items)
+        self.assertNotIn("Rice", rolled_items)
+        self.assertNotIn("Dish Soap", rolled_items)
 
 if __name__ == "__main__":
     unittest.main()

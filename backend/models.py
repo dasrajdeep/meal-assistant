@@ -114,6 +114,7 @@ class GroceryItemRecord(Base):
     category = Column(String(100), default="Pantry")
     is_purchased = Column(Boolean, default=False)
     transferred_to_pantry = Column(Boolean, default=False, nullable=False)
+    is_manual = Column(Boolean, default=False, nullable=False)
 
     plan = relationship("WeeklyPlanRecord", back_populates="groceries")
 

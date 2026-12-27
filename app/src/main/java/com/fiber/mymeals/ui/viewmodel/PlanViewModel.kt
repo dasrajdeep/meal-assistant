@@ -353,12 +353,13 @@ class PlanViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addCustomGrocery(name: String, category: String, quantity: String = "") {
-        val plan = activePlan.value ?: return
+        val planId = activePlan.value?.id
         invalidateInventoryBudget()
         viewModelScope.launch {
             try {
+                _errorMessage.value = null
                 val token = googleIdToken ?: db.profileDao().getProfileSync()?.lastIdToken
-                repository.addCustomGroceryItem(plan.id, name, category, quantity, token)
+                repository.addCustomGroceryItem(planId, name, category, quantity, token)
             } catch (e: Exception) {
                 _errorMessage.value = e.localizedMessage ?: "Could not add grocery item."
             } finally {

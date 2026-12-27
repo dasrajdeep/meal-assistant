@@ -13,10 +13,14 @@ from debug_prompts import begin_capture, end_capture, is_same_origin
 Base.metadata.create_all(bind=engine)
 
 def migrate_inventory(database_engine):
-    if "transferred_to_pantry" not in {c["name"] for c in inspect(database_engine).get_columns("grocery_items")}:
+    grocery_columns = {c["name"] for c in inspect(database_engine).get_columns("grocery_items")}
+    if "transferred_to_pantry" not in grocery_columns:
         with database_engine.begin() as connection:
             connection.execute(text("ALTER TABLE grocery_items ADD COLUMN transferred_to_pantry BOOLEAN NOT NULL DEFAULT FALSE"))
             connection.execute(text("UPDATE grocery_items SET transferred_to_pantry = TRUE WHERE is_purchased = TRUE"))
+    if "is_manual" not in grocery_columns:
+        with database_engine.begin() as connection:
+            connection.execute(text("ALTER TABLE grocery_items ADD COLUMN is_manual BOOLEAN NOT NULL DEFAULT FALSE"))
     if "version" not in {c["name"] for c in inspect(database_engine).get_columns("pantry_items")}:
         with database_engine.begin() as connection:
             connection.execute(text("ALTER TABLE pantry_items ADD COLUMN version INTEGER NOT NULL DEFAULT 1"))

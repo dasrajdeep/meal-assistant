@@ -440,13 +440,27 @@ def inventory_budget(groceries, limit):
 
 
 def generate_grocery_basket(
-    preferences, history_text: str = "", pantry_items: list[PantryItemDto] | None = None, persona=None,
+    preferences,
+    history_text: str = "",
+    pantry_items: list[PantryItemDto] | None = None,
+    persona=None,
+    manual_items: list[GroceryItemDto] | None = None,
 ) -> tuple[str, list[GroceryItemDto]]:
     """Stage 1: a budgeted, health-conscious, cuisine-biased grocery list for the week."""
     target = persona_setting(persona, preferences, "max_grocery_items") or DEFAULT_BASKET_SIZE
     pantry_keys = _pantry_keys(pantry_items)
     load_openai_api_key()
     pantry = [{"name": item.name, "quantity": item.quantity, "category": item.category} for item in pantry_items or []]
+    manual_for_prompt = [
+        {"name": item.name, "quantity": item.quantity, "category": item.category}
+        for item in manual_items or []
+        if not getattr(item, "is_purchased", False)
+    ]
+    manual_section = (
+        f"\nManually added items already on this grocery list (keep these in mind as ingredients available for the week, "
+        f"and do not duplicate them): {json.dumps(manual_for_prompt)}"
+        if manual_for_prompt else ""
+    )
     prompt = f"""Build a grocery list for one person's week of meals (breakfast, lunch and dinner for 7 days).
 Suggest grocery items, ordered from most to least important. Only categories other than Pantry, Spices, Staples,
 and Oils & Fats count toward the limit of {target} distinct items; items in those four categories are exempt.
@@ -457,7 +471,7 @@ ingredients that combine into many different meals so a small list covers the wh
 Follow the current persona for food preferences and routines, support the user's goals, never
 include listed allergens, and avoid ingredients plausibly linked to reported symptoms. Do not include salt, pepper or
 water, and leave out anything the user already has in their pantry.
-Pantry stock: {json.dumps(pantry)}
+Pantry stock: {json.dumps(pantry)}{manual_section}
 
 Legacy saved food details and history (context only when a current persona is available):
 {_preferences_text(preferences, history_text)}
@@ -469,8 +483,20 @@ Categories: {', '.join(BASKET_CATEGORIES)}. The summary is one sentence about th
     result = _request_openai_structured(
         "You are a careful, budget-minded nutrition planner.", prompt, _BasketResponse, max_completion_tokens=4000,
     )
+    if not result.groceries:
+        raise PlanGenerationError("OpenAI returned an empty grocery list. Please try again.")
 
     seen, items, counted_keys = set(), [], set()
+    for manual in manual_items or []:
+        key = _grocery_key(manual.name)
+        if not key:
+            continue
+        seen.add(key)
+        if not getattr(manual, "is_purchased", False):
+            category = (manual.category or "").strip().casefold()
+            if category not in EXEMPT_GROCERY_CATEGORIES:
+                counted_keys.add(key)
+
     for item in result.groceries:
         key = _grocery_key(item.name)
         if not key or key in seen or key in FREE_GROCERY_ITEMS or _key_in(key, pantry_keys):
@@ -482,7 +508,7 @@ Categories: {', '.join(BASKET_CATEGORIES)}. The summary is one sentence about th
         items.append(GroceryItemDto(name=item.name.strip(), quantity=item.quantity.strip(), category=item.category))
         if category not in EXEMPT_GROCERY_CATEGORIES:
             counted_keys.add(key)
-    if not items:
+    if not items and not manual_items:
         raise PlanGenerationError("OpenAI returned an empty grocery list. Please try again.")
     return result.summary or "Grocery list for the week", items
 
@@ -506,21 +532,31 @@ User persona notes, newest first: {json.dumps(feedback)}"""
 def generate_meal_idea(preferences, pantry_items, history_text: str, request: MealIdeaRequest, persona=None) -> MealIdeaDto:
     inventory = { _ingredient_key(item.name): item.name for item in pantry_items if _ingredient_key(item.name) }
     allowed = set(inventory) | {"water", "salt", "pepper", "black pepper"}
-    prompt = f"""Create exactly one {request.meal_type} meal. Use only these pantry ingredients and water, salt,
+    user_req = (request.request or "").strip()
+    req_directive = ""
+    if user_req:
+        req_directive = (
+            f"\nThe user provided an explicit request: \"{user_req}\". You MUST prioritize and satisfy this request "
+            f"(such as desired dish, flavor, texture, preparation style, craving, or specific ingredients to use) using only the available pantry ingredients. "
+            f"The user request supersedes conflicting persona food preferences and routines. "
+            f"If the request asks for ingredients not in the pantry, create the closest possible meal fitting the request using only available pantry ingredients and explain in the rationale. "
+            f"In the rationale, clearly explain how the meal satisfies the user's request."
+        )
+    prompt = f"""Create exactly one {request.meal_type} meal{f' satisfying the user request ({user_req})' if user_req else ''}. Use only these pantry ingredients and water, salt,
 pepper or black pepper. Every ingredient name must exactly match a pantry name or one of those basics. Do not invent
 ingredients or claim allergy safety is verified. Provide quantities, instructions, estimated nutrition and rationale.
 Pantry: {json.dumps([{'name': item.name, 'quantity': item.quantity} for item in pantry_items])}
-Active allergies are authoritative over the persona and optional request. The current persona supersedes
+Active allergies are authoritative over the persona and optional request. The user request supersedes conflicting persona food preferences and routines. The current persona supersedes
 conflicting legacy food details and older history; use those details only as context when a persona is available:
 {_preferences_text(preferences, history_text)}
 Current persona: {json.dumps(persona or {})}
-Optional request: {request.request or 'none'}"""
+Optional request: {user_req or 'none'}{req_directive}"""
     for _ in range(2):
-        result = _request_openai_structured("You are a careful meal planner. Respect the provided inventory and allergies.", prompt, MealIdeaDto, 2000)
+        result = _request_openai_structured("You are a careful meal planner. Prioritize and satisfy user requests while strictly respecting the provided inventory and allergies.", prompt, MealIdeaDto, 2000)
         if (result.meal_type == request.meal_type and result.ingredients and result.instructions
                 and all(_ingredient_key(ingredient.name) in allowed for ingredient in result.ingredients)):
             return result
-        prompt += "\nThe previous result used unavailable ingredients or an incorrect meal type. Use exact pantry names only."
+        prompt += "\nThe previous result used unavailable ingredients or an incorrect meal type. Use exact pantry names only and honor the user request."
     raise PlanGenerationError("Could not generate an idea using only the available pantry ingredients. Please try again.")
 
 

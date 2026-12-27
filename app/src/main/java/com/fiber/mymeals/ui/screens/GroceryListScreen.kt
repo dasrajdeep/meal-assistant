@@ -121,9 +121,16 @@ fun GroceryListScreen(
                         }
                     }
                     inventoryBudgetError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    Button(onClick = { if (activePlan != null) confirmRegenerate = true else viewModel.checkAndLoadPlan(forceRegenerate = true) }, enabled = !isLoading) {
-                        Text(if (isLoading) loadingMessage else "Build Grocery List")
-                    }
+                        val hasGeneratedList = !activePlan?.summary.isNullOrBlank() || groceryItems.any { !it.isManual }
+                        Button(
+                            onClick = {
+                                if (hasGeneratedList) confirmRegenerate = true
+                                else viewModel.checkAndLoadPlan(forceRegenerate = true)
+                            },
+                            enabled = !isLoading
+                        ) {
+                            Text(if (isLoading) loadingMessage else "Build Grocery List")
+                        }
                 }
             }
         } else {
@@ -165,12 +172,16 @@ fun GroceryListScreen(
                                 Text(loadingMessage, style = MaterialTheme.typography.labelMedium)
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             }
+                            val hasGeneratedList = !activePlan?.summary.isNullOrBlank() || groceryItems.any { !it.isManual }
                             OutlinedButton(
-                                onClick = { confirmRegenerate = true },
+                                onClick = {
+                                    if (hasGeneratedList) confirmRegenerate = true
+                                    else viewModel.checkAndLoadPlan(forceRegenerate = true)
+                                },
                                 enabled = !isLoading,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("Regenerate grocery list")
+                                Text(if (hasGeneratedList) "Regenerate grocery list" else "Build grocery list")
                             }
                         }
                     }
@@ -287,7 +298,7 @@ fun GroceryListScreen(
         AlertDialog(
             onDismissRequest = { confirmRegenerate = false },
             title = { Text("Regenerate grocery list?") },
-            text = { Text("This replaces your list edits and this week's meals with a new list built from your preferences.") },
+            text = { Text("This replaces generated items and this week's meals with a new list built from your preferences. Manually added items will be kept.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmRegenerate = false

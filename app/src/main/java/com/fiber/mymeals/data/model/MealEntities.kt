@@ -63,7 +63,8 @@ data class GroceryItem(
     val quantity: String = "",
     val category: String = "Pantry", // Produce, Meats/Proteins, Dairy & Substitutes, Pantry, etc.
     val isPurchased: Boolean = false,
-    val serverId: Long? = null
+    val serverId: Long? = null,
+    val isManual: Boolean = false
 )
 
 @Serializable

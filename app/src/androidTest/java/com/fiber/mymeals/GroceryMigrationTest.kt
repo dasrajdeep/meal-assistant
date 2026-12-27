@@ -35,6 +35,12 @@ class GroceryMigrationTest {
                 assertEquals("Rice", it.getString(0))
                 assertTrue(it.isNull(1))
             }
+            MealDatabase.MIGRATION_14_15.migrate(database)
+            database.query("SELECT name, isManual FROM grocery_items WHERE id = 1").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("Rice", it.getString(0))
+                assertEquals(0, it.getInt(1))
+            }
             database.query("SELECT title, mealType FROM meal_records WHERE id = 2").use {
                 assertTrue(it.moveToFirst())
                 assertEquals("Soup", it.getString(0))

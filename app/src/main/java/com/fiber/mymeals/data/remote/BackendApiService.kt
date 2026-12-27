@@ -101,7 +101,9 @@ data class BackendGroceryDto(
     val quantity: String = "",
     val category: String = "Pantry",
     @SerialName("is_purchased")
-    val isPurchased: Boolean = false
+    val isPurchased: Boolean = false,
+    @SerialName("is_manual")
+    val isManual: Boolean = false
 )
 
 @Serializable
@@ -428,8 +430,14 @@ open class BackendApiService(
 
     private data class HttpResult(val code: Int, val body: String)
 
-    private suspend fun requestJson(idToken: String, path: String, method: String, payload: String? = null): HttpResult = withContext(Dispatchers.IO) {
-        tryAllUrls { url ->
+    private suspend fun requestJson(
+        idToken: String,
+        path: String,
+        method: String,
+        payload: String? = null,
+        useConfiguredServer: Boolean = false
+    ): HttpResult = withContext(Dispatchers.IO) {
+        val requestFromUrl: (String) -> HttpResult? = { url ->
             val builder = Request.Builder().url("$url/api/$path").header("Authorization", "Bearer $idToken")
             val requestBody = (payload ?: "").toRequestBody("application/json".toMediaType())
             val request = when (method) {
@@ -439,7 +447,13 @@ open class BackendApiService(
                 else -> builder.get()
             }.build()
             client.newCall(request).execute().use { HttpResult(it.code, it.body?.string().orEmpty()) }
-        } ?: throw IllegalStateException("Could not reach the server. Check your connection.")
+        }
+        val result = if (useConfiguredServer) {
+            runCatching { requestFromUrl(configuredUrl) }.getOrNull()
+        } else {
+            tryAllUrls(requestFromUrl)
+        }
+        result ?: throw IllegalStateException("Could not reach the server. Check your connection.")
     }
 
     private fun requireSuccess(result: HttpResult): String {
@@ -456,16 +470,16 @@ open class BackendApiService(
         json.decodeFromString(requireSuccess(requestJson(token, "meal-ideas", "POST", json.encodeToString(request))))
 
     suspend fun persona(token: String): PersonaDto =
-        json.decodeFromString(requireSuccess(requestJson(token, "user/persona", "GET")))
+        json.decodeFromString(requireSuccess(requestJson(token, "user/persona", "GET", useConfiguredServer = true)))
 
     suspend fun fetchInventoryBudget(token: String): BackendInventoryBudgetDto =
         json.decodeFromString(requireSuccess(requestJson(token, "inventory/budget", "GET")))
 
     suspend fun personaFeedback(token: String, text: String): PersonaDto =
-        json.decodeFromString(requireSuccess(requestJson(token, "user/persona/feedback", "POST", json.encodeToString(PersonaFeedback(text)))))
+        json.decodeFromString(requireSuccess(requestJson(token, "user/persona/feedback", "POST", json.encodeToString(PersonaFeedback(text)), useConfiguredServer = true)))
 
     suspend fun retryPersona(token: String): PersonaDto =
-        json.decodeFromString(requireSuccess(requestJson(token, "user/persona/retry", "POST", "{}")))
+        json.decodeFromString(requireSuccess(requestJson(token, "user/persona/retry", "POST", "{}", useConfiguredServer = true)))
 
     suspend fun purchaseGrocery(token: String, id: Long, request: PurchaseRequest): PurchaseResult {
         val result = requestJson(token, "groceries/$id/purchase", "POST", json.encodeToString(request))
@@ -966,7 +980,8 @@ open class BackendApiService(
                     name = it.name,
                     quantity = it.quantity,
                     category = it.category,
-                    isPurchased = it.isPurchased
+                    isPurchased = it.isPurchased,
+                    isManual = it.isManual
                 )
             }
         )

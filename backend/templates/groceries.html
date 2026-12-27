@@ -25,30 +25,18 @@
             {% endif %}
             {% if plan %}<p id="list-age" data-week-start="{{ plan.week_start_date }}" class="text-xs text-gray-500 mt-1"></p>{% endif %}
         </div>
+        {% set has_generated = plan and (plan.summary or (groceries | selectattr('is_manual', 'equalto', false) | list | length > 0)) %}
         <div class="flex flex-wrap gap-3">
             <button onclick="window.print()" class="px-4 py-2 bg-white border border-gray-300 text-gray-700 hover:bg-gray-50 rounded-lg text-sm font-semibold transition shadow-sm">
                 🖨️ Print List
             </button>
             <button type="button" onclick="generateGroceryList()" class="generate-list-button px-4 py-2 bg-white border border-emerald-200 text-emerald-700 hover:bg-emerald-50 rounded-lg text-sm font-semibold transition shadow-sm disabled:opacity-60 disabled:cursor-wait">
-                {% if plan %}Regenerate list{% else %}Generate grocery list{% endif %}
+                {% if has_generated %}Regenerate list{% else %}Generate grocery list{% endif %}
             </button>
         </div>
     </div>
     <p id="plan-meals-status" class="hidden mb-4 text-sm" role="status" aria-live="polite"></p>
 
-    {% if not groceries and not plan %}
-    <div class="bg-white rounded-2xl border border-gray-200 p-12 text-center">
-        <span class="text-4xl block mb-3">🛒</span>
-        <h3 class="text-lg font-bold text-gray-900 mb-1">No Grocery Items</h3>
-        <p class="text-sm text-gray-500 mb-6">Generate a grocery list from your food persona.</p>
-        <button type="button" onclick="generateGroceryList()" class="generate-list-button px-5 py-2.5 bg-emerald-600 text-white font-bold rounded-lg text-sm shadow-sm hover:bg-emerald-700 transition disabled:opacity-60 disabled:cursor-wait">
-            Generate grocery list
-        </button>
-    </div>
-    {% else %}
-    {% if not groceries %}
-    <p class="mb-4 text-sm text-gray-500">This list is empty. Add an item or generate a new list.</p>
-    {% endif %}
     <form id="add-grocery-form" class="mb-6 flex flex-col sm:flex-row gap-3" onsubmit="addGrocery(event)">
         <input id="grocery-name" required maxlength="255" placeholder="Add an item" class="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none">
         <input id="grocery-quantity" maxlength="100" placeholder="Quantity" class="w-full sm:w-36 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none">
@@ -58,6 +46,20 @@
         <button class="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700" type="submit">Add item</button>
     </form>
     <p id="grocery-status" class="hidden mb-4 text-sm" role="status" aria-live="polite"></p>
+
+    {% if not groceries and not plan %}
+    <div class="bg-white rounded-2xl border border-gray-200 p-12 text-center">
+        <span class="text-4xl block mb-3">🛒</span>
+        <h3 class="text-lg font-bold text-gray-900 mb-1">No Grocery Items</h3>
+        <p class="text-sm text-gray-500 mb-6">Generate a grocery list from your food persona, or add your own items above first.</p>
+        <button type="button" onclick="generateGroceryList()" class="generate-list-button px-5 py-2.5 bg-emerald-600 text-white font-bold rounded-lg text-sm shadow-sm hover:bg-emerald-700 transition disabled:opacity-60 disabled:cursor-wait">
+            Generate grocery list
+        </button>
+    </div>
+    {% else %}
+    {% if not groceries %}
+    <p class="mb-4 text-sm text-gray-500">This list is empty. Add an item or generate a new list.</p>
+    {% endif %}
     <div class="space-y-6">
         {% set unpurchased = groceries | selectattr('is_purchased', 'equalto', false) | list %}
         {% set purchased = groceries | selectattr('is_purchased', 'equalto', true) | list %}
@@ -137,8 +139,8 @@
     }
 
     async function generateGroceryList() {
-        {% if plan %}
-        if (!confirm('Regenerate the grocery list? The current list will be replaced.')) return;
+        {% if plan and (plan.summary or (groceries | selectattr('is_manual', 'equalto', false) | list | length > 0)) %}
+        if (!confirm('Regenerate the grocery list? Generated items will be replaced, while manually added items will be kept.')) return;
         {% endif %}
         const buttons = document.querySelectorAll('.generate-list-button');
         const status = document.getElementById('plan-meals-status');

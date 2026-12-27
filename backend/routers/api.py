@@ -28,6 +28,7 @@ from plan_generation import (
     PlanGenerationError, analyze_allergy_feedback, build_history_context, customize_meal,
     current_week_start_timestamp, generate_grocery_basket, plan_meals_from_groceries, suggest_recipes,
     generate_persona, generate_meal_idea, persona_setting, inventory_budget, DEFAULT_BASKET_SIZE,
+    _grocery_key, _key_in, _pantry_keys,
 )
 from eating_out import PlacesSearchError, make_order_ideas, search_places
 from config import settings
@@ -212,6 +213,7 @@ def _save_plan(db: Session, user: User, plan_dto: WeeklyPlanDto) -> WeeklyPlanDt
             quantity=item.quantity,
             category=item.category,
             is_purchased=item.is_purchased,
+            is_manual=item.is_manual,
         )
         for item in plan_dto.groceries
     ])
@@ -547,6 +549,20 @@ def get_current_weekly_plan(
     return _plan_dto(plan)
 
 
+def _preserved_manual_items(
+    active_plan: WeeklyPlanRecord | None,
+    week_start: int,
+) -> tuple[list[GroceryItemRecord], bool]:
+    if active_plan is None:
+        return [], False
+    same_week = week_start - 86400000 <= active_plan.week_start_date <= week_start + 86400000
+    items = [
+        item for item in active_plan.groceries
+        if item.is_manual and (same_week or not item.is_purchased)
+    ]
+    return items, same_week
+
+
 @router.post("/plans/generate", response_model=WeeklyPlanDto)
 def generate_current_weekly_plan(
     request: PlanGenerationRequest = PlanGenerationRequest(),
@@ -569,7 +585,14 @@ def generate_current_weekly_plan(
         ).order_by(WeeklyPlanRecord.week_start_date.desc()).first()
 
         if existing:
-            return _plan_dto(existing)
+            only_manual_placeholder = (
+                bool(existing.groceries)
+                and all(item.is_manual for item in existing.groceries)
+                and not existing.meals
+                and not existing.summary
+            )
+            if not only_manual_placeholder:
+                return _plan_dto(existing)
 
     preferences = db.query(UserPreference).filter(UserPreference.user_id == user.id).first()
     if not preferences:
@@ -577,16 +600,81 @@ def generate_current_weekly_plan(
         db.add(preferences)
         db.flush()
 
+    active_plan = db.query(WeeklyPlanRecord).filter(
+        WeeklyPlanRecord.user_id == user.id,
+        WeeklyPlanRecord.is_active.is_(True),
+    ).order_by(WeeklyPlanRecord.week_start_date.desc()).first()
+    initial_manual, _ = _preserved_manual_items(active_plan, week_start)
+    manual_dtos = [GroceryItemDto.model_validate(item) for item in initial_manual]
+
     pantry_dtos = _pantry_dtos(db, user)
+    initial_pantry_keys = _pantry_keys(pantry_dtos)
     try:
         summary, groceries = generate_grocery_basket(
-            preferences, build_history_context(**_load_history(db, user)), pantry_dtos, _usable_persona(db, user)
+            preferences,
+            build_history_context(**_load_history(db, user)),
+            pantry_dtos,
+            _usable_persona(db, user),
+            manual_items=manual_dtos,
         )
     except PlanGenerationError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return _save_plan(db, user, WeeklyPlanDto(
-        week_start_date=week_start, summary=summary, stage="GROCERIES", groceries=groceries,
-    ))
+
+    _lock_inventory(db, user)
+    latest_active = db.query(WeeklyPlanRecord).filter(
+        WeeklyPlanRecord.user_id == user.id,
+        WeeklyPlanRecord.is_active.is_(True),
+    ).order_by(WeeklyPlanRecord.week_start_date.desc()).first()
+    preserved_manual, same_week = _preserved_manual_items(latest_active, week_start)
+    added_pantry_keys = _pantry_keys(_pantry_dtos(db, user)) - initial_pantry_keys
+
+    db.query(WeeklyPlanRecord).filter(
+        WeeklyPlanRecord.user_id == user.id
+    ).update({"is_active": False})
+
+    plan = WeeklyPlanRecord(
+        user_id=user.id,
+        week_start_date=week_start,
+        summary=summary,
+        is_active=True,
+        stage="GROCERIES",
+    )
+    db.add(plan)
+    db.flush()
+
+    records = [
+        GroceryItemRecord(
+            weekly_plan_id=plan.id,
+            name=item.name,
+            quantity=item.quantity,
+            category=item.category,
+            is_purchased=item.is_purchased if same_week else False,
+            transferred_to_pantry=item.transferred_to_pantry if same_week else False,
+            is_manual=True,
+        )
+        for item in preserved_manual
+    ]
+    seen_keys = {key for item in preserved_manual if (key := _grocery_key(item.name))}
+    for item in groceries:
+        key = _grocery_key(item.name)
+        if not key or key in seen_keys or _key_in(key, added_pantry_keys):
+            continue
+        seen_keys.add(key)
+        records.append(
+            GroceryItemRecord(
+                weekly_plan_id=plan.id,
+                name=item.name,
+                quantity=item.quantity,
+                category=item.category,
+                is_purchased=False,
+                transferred_to_pantry=False,
+                is_manual=False,
+            )
+        )
+    db.add_all(records)
+    db.commit()
+    db.refresh(plan)
+    return _plan_dto(plan)
 
 
 def _pantry_dtos(db: Session, user: User) -> list[PantryItemDto]:
@@ -719,13 +807,25 @@ def add_grocery_item(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    _lock_inventory(db, user)
     plan = db.query(WeeklyPlanRecord).filter(
         WeeklyPlanRecord.user_id == user.id,
         WeeklyPlanRecord.is_active.is_(True),
-    ).first()
+    ).order_by(WeeklyPlanRecord.week_start_date.desc()).first()
     if not plan:
-        raise HTTPException(status_code=404, detail="No active plan found")
-    record = GroceryItemRecord(weekly_plan_id=plan.id, **item.model_dump())
+        plan = WeeklyPlanRecord(
+            user_id=user.id,
+            week_start_date=current_week_start_timestamp(),
+            summary="",
+            is_active=True,
+            stage="GROCERIES",
+        )
+        db.add(plan)
+        db.flush()
+    payload = item.model_dump()
+    payload["name"] = item.name.strip()
+    payload["quantity"] = item.quantity.strip()
+    record = GroceryItemRecord(weekly_plan_id=plan.id, is_manual=True, **payload)
     db.add(record)
     db.commit()
     db.refresh(record)

@@ -49,4 +49,12 @@ class GroceryFirstContractTest {
         val meal = json.encodeToString(BackendMealLogMutation(title = "Rice", source = "COOKED", mealType = "LUNCH"))
         assertTrue(meal.contains("\"meal_type\":\"LUNCH\""))
     }
+
+    @Test
+    fun groceryDtoRetainsManualFlag() {
+        val manual = json.decodeFromString<BackendGroceryDto>("""{"id":7,"name":"Avocados","quantity":"4","category":"Produce","is_purchased":false,"is_manual":true}""")
+        assertTrue(manual.isManual)
+        val generated = json.decodeFromString<BackendGroceryDto>("""{"id":8,"name":"Rice","quantity":"1 kg","category":"Pantry"}""")
+        assertFalse(generated.isManual)
+    }
 }

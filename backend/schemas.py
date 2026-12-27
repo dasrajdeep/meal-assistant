@@ -109,6 +109,7 @@ class GroceryItemDto(BaseModel):
     category: str = "Pantry"
     is_purchased: bool = False
     transferred_to_pantry: bool = False
+    is_manual: bool = False
 
     class Config:
         from_attributes = True

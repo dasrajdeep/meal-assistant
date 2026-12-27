@@ -11,6 +11,25 @@ import time
 security = HTTPBearer(auto_error=False)
 
 def verify_google_id_token(token_string: str) -> dict:
+    if settings.ENV == "development":
+        if token_string.startswith("mock-token-"):
+            email = token_string.replace("mock-token-", "")
+            return {
+                "sub": f"mock-{email}",
+                "email": email,
+                "name": email.split("@")[0].title(),
+                "picture": None,
+                "exp": int(time.time()) + 3600
+            }
+        if "@" in token_string and not token_string.startswith("eyJ"):
+            email = token_string.strip()
+            return {
+                "sub": f"dev-{email}",
+                "email": email,
+                "name": email.split("@")[0].title(),
+                "picture": None,
+                "exp": int(time.time()) + 3600
+            }
     try:
         idinfo = id_token.verify_oauth2_token(
             token_string,
@@ -20,27 +39,8 @@ def verify_google_id_token(token_string: str) -> dict:
         )
         return idinfo
     except Exception as e:
-        # Development fallback: support direct email, mock tokens, or expired/audience-mismatched JWTs during dev testing
+        # Development fallback: support expired/audience-mismatched JWTs during dev testing
         if settings.ENV == "development":
-            if token_string.startswith("mock-token-"):
-                email = token_string.replace("mock-token-", "")
-                return {
-                    "sub": f"mock-{email}",
-                    "email": email,
-                    "name": email.split("@")[0].title(),
-                    "picture": None,
-                    "exp": int(time.time()) + 3600
-                }
-            if "@" in token_string and not token_string.startswith("eyJ"):
-                email = token_string.strip()
-                return {
-                    "sub": f"dev-{email}",
-                    "email": email,
-                    "name": email.split("@")[0].title(),
-                    "picture": None,
-                    "exp": int(time.time()) + 3600
-                }
-            # If it's a JWT that expired or has client ID variance in development, decode payload without external library
             try:
                 import base64
                 import json

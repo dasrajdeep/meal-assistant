@@ -175,7 +175,8 @@ class MealRepository(
                     quantity = grocery.quantity,
                     category = grocery.category,
                     isPurchased = grocery.isPurchased,
-                    serverId = grocery.id
+                    serverId = grocery.id,
+                    isManual = grocery.isManual
                 )
             })
             cachedPlan = WeeklyPlan(
@@ -401,21 +402,29 @@ class MealRepository(
         result
     }
 
-    suspend fun addCustomGroceryItem(planId: Long, name: String, category: String, quantity: String, idToken: String?) = groceryMutex.withLock {
+    suspend fun addCustomGroceryItem(planId: Long?, name: String, category: String, quantity: String, idToken: String?) = groceryMutex.withLock {
         if (!idToken.isNullOrBlank()) {
-            if (database.weeklyPlanDao().getActivePlanSync()?.id != planId) {
+            val activePlan = database.weeklyPlanDao().getActivePlanSync()
+            if (planId != null && activePlan?.id != planId) {
                 throw IllegalStateException("The grocery list changed. Refresh and retry.")
             }
             val remote = backendApi.addCurrentGrocery(idToken, name, category, quantity)
                 ?: throw IllegalStateException("Could not add grocery item to your account.")
+            if (activePlan == null) {
+                val remotePlan = backendApi.fetchCurrentPlan(idToken)
+                    ?: throw IllegalStateException("Could not load your grocery list.")
+                cacheRemotePlan(remotePlan)
+                return@withLock
+            }
             database.groceryDao().insertSingleItem(
                 GroceryItem(
-                    weeklyPlanId = planId,
+                    weeklyPlanId = activePlan.id,
                     name = remote.name,
                     quantity = remote.quantity,
                     category = remote.category,
                     isPurchased = remote.isPurchased,
                     serverId = remote.id,
+                    isManual = true,
                 )
             )
             return@withLock
