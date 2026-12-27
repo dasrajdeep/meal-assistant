@@ -40,7 +40,15 @@ fun MealIdeaScreen(viewModel: PlanViewModel, mealViewModel: MealHealthViewModel,
                     }
                 }
             }
-            item { OutlinedTextField(value = request, onValueChange = { request = it.take(1000) }, label = { Text("Request (optional)") }, modifier = Modifier.fillMaxWidth()) }
+            item {
+                OutlinedTextField(
+                    value = request,
+                    onValueChange = { request = it.take(1000) },
+                    label = { Text("Request (optional)") },
+                    placeholder = { Text("e.g. Warm soup, make it spicy, high protein, quick breakfast...") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
             item { Button(onClick = { viewModel.generateIdea(mealType, request) }, enabled = !loading) { Text(if (loading) "Generating..." else "Get an idea") } }
             error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
             if (idea == null) {

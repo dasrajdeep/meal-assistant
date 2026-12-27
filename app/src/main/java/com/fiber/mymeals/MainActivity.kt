@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RestaurantMenu
@@ -18,9 +17,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import com.fiber.mymeals.data.model.MealRecord
 import com.fiber.mymeals.ui.screens.GroceryListScreen
-import com.fiber.mymeals.ui.screens.HealthTrackerScreen
 import com.fiber.mymeals.ui.screens.LogMealScreen
 import com.fiber.mymeals.ui.screens.ProfileSettingsScreen
 import com.fiber.mymeals.ui.screens.PantryScreen
@@ -36,7 +33,6 @@ enum class NavDestination(val label: String, val icon: ImageVector) {
     GROCERY("Grocery", Icons.Default.ShoppingCart),
     PANTRY("Pantry", Icons.Default.Inventory2),
     LOG_MEAL("Meals", Icons.Default.RestaurantMenu),
-    HEALTH("Health", Icons.Default.Favorite),
     PROFILE("Persona", Icons.Default.Person)
 }
 
@@ -60,7 +56,6 @@ class MainActivity : ComponentActivity() {
                 val authState by authViewModel.authState.collectAsState()
                 val purchaseRevision by planViewModel.purchaseRevision.collectAsState()
                 var currentDestination by remember { mutableStateOf(NavDestination.WEEKLY_PLAN) }
-                var mealToTrackHealth by remember { mutableStateOf<MealRecord?>(null) }
 
                 LaunchedEffect(purchaseRevision) {
                     if (purchaseRevision > 0) pantryViewModel.refresh()
@@ -122,18 +117,6 @@ class MainActivity : ComponentActivity() {
                         NavDestination.LOG_MEAL -> {
                             LogMealScreen(
                                 viewModel = mealHealthViewModel,
-                                onLogHealthForMeal = { meal ->
-                                    mealToTrackHealth = meal
-                                    currentDestination = NavDestination.HEALTH
-                                },
-                                modifier = Modifier.padding(innerPadding)
-                            )
-                        }
-                        NavDestination.HEALTH -> {
-                            HealthTrackerScreen(
-                                viewModel = mealHealthViewModel,
-                                preselectedMeal = mealToTrackHealth,
-                                onClearPreselectedMeal = { mealToTrackHealth = null },
                                 modifier = Modifier.padding(innerPadding)
                             )
                         }

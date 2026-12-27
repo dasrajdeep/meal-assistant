@@ -2,20 +2,25 @@ package com.fiber.mymeals.ui.screens
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
+import com.fiber.mymeals.data.model.AllergyIntoleranceRecord
 import com.fiber.mymeals.ui.viewmodel.AuthViewModel
 import com.fiber.mymeals.ui.viewmodel.MealHealthViewModel
 
@@ -30,7 +35,9 @@ fun ProfileSettingsScreen(
     val persona by mealHealthViewModel.persona.collectAsState()
     val personaError by mealHealthViewModel.personaError.collectAsState()
     val personaLoading by mealHealthViewModel.personaLoading.collectAsState()
+    val allergies by mealHealthViewModel.allergies.collectAsState()
     var personaFeedback by remember(authState.idToken) { mutableStateOf("") }
+    var showManualAllergyDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     LaunchedEffect(authState.idToken, authState.isSignedIn) {
@@ -42,7 +49,7 @@ fun ProfileSettingsScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = "Food Persona",
+                        text = "Persona & Settings",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
@@ -206,28 +213,222 @@ fun ProfileSettingsScreen(
                 }
             }
 
+            // Food Persona Section within Settings
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Text("Your food persona", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    if (personaLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    persona?.let { current ->
-                        Text("Status: ${current.status}")
-                        current.updatedAt?.let { Text("Updated: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it))}", style = MaterialTheme.typography.bodySmall) }
-                        current.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        current.summary?.let { summary ->
-                            if (summary.foodPreferences.isNotEmpty()) Text("Food preferences: ${summary.foodPreferences.joinToString("; ")}")
-                            if (summary.routines.isNotEmpty()) Text("Routines: ${summary.routines.joinToString("; ")}")
-                            if (summary.uncertainHypotheses.isNotEmpty()) Text("Uncertain: ${summary.uncertainHypotheses.joinToString("; ")}")
-                            summary.maxGroceryItems?.let { Text("Grocery list size limit: $it") }
-                            summary.venueSearchArea?.takeIf { it.isNotBlank() }?.let { Text("Eating-out search area: $it") }
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Food Persona",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            persona?.let { current ->
+                                Surface(
+                                    shape = MaterialTheme.shapes.extraSmall,
+                                    color = if (current.status == "ready")
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    else
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                ) {
+                                    Text(
+                                        text = current.status.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (current.status == "ready")
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        else
+                                            MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (personaLoading) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+
+                        persona?.let { current ->
+                            current.updatedAt?.let {
+                                Text(
+                                    text = "Generated ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it))}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            current.error?.let {
+                                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            }
+                            current.summary?.let { summary ->
+                                if (summary.foodPreferences.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = "Food Preferences",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        summary.foodPreferences.forEach { prefItem ->
+                                            Text(
+                                                text = "• $prefItem",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (summary.routines.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = "Routines & Habits",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        summary.routines.forEach { routineItem ->
+                                            Text(
+                                                text = "• $routineItem",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (summary.uncertainHypotheses.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = "Observations & Inferences",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.tertiary
+                                        )
+                                        summary.uncertainHypotheses.forEach { hypothesis ->
+                                            Text(
+                                                text = "• $hypothesis",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (summary.maxGroceryItems != null || !summary.venueSearchArea.isNullOrBlank()) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        summary.maxGroceryItems?.let { limit ->
+                                            AssistChip(
+                                                onClick = {},
+                                                label = { Text("Grocery limit: $limit") }
+                                            )
+                                        }
+                                        summary.venueSearchArea?.takeIf { it.isNotBlank() }?.let { area ->
+                                            AssistChip(
+                                                onClick = {},
+                                                label = { Text("Search area: $area") }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        personaError?.let {
+                            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                        OutlinedTextField(
+                            value = personaFeedback,
+                            onValueChange = { personaFeedback = it.take(4000) },
+                            label = { Text("Teach your persona") },
+                            placeholder = { Text("e.g. Prefer spicy foods, reduce dairy, aim for quick dinners") },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 2
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = {
+                                    mealHealthViewModel.updatePersona(authState.idToken, personaFeedback.trim()) {
+                                        personaFeedback = ""
+                                    }
+                                },
+                                enabled = !personaLoading && personaFeedback.isNotBlank(),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Submit feedback")
+                            }
+
+                            OutlinedButton(
+                                onClick = { mealHealthViewModel.updatePersona(authState.idToken) },
+                                enabled = !personaLoading,
+                                modifier = Modifier.weight(0.6f)
+                            ) {
+                                Text("Refresh")
+                            }
                         }
                     }
-                    personaError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    OutlinedTextField(value = personaFeedback, onValueChange = { personaFeedback = it.take(4000) }, label = { Text("Persona feedback") }, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { mealHealthViewModel.updatePersona(authState.idToken, personaFeedback.trim()) { personaFeedback = "" } }, enabled = !personaLoading && personaFeedback.isNotBlank()) { Text("Submit feedback") }
-                        OutlinedButton(onClick = { mealHealthViewModel.updatePersona(authState.idToken) }, enabled = !personaLoading) { Text("Retry") }
+                }
+            }
+
+            // Tracked Allergies & Intolerances Section in Persona
+            item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Tracked Allergies & Intolerances",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { showManualAllergyDialog = true }) {
+                        Text("+ Add")
                     }
+                }
+            }
+
+            if (allergies.isEmpty()) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "No allergies or intolerances detected yet. As you record meals and negative digestive symptoms or sugar spikes, the AI will automatically identify and avoid trigger ingredients in your persona.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            } else {
+                items(allergies, key = { it.id }) { allergy ->
+                    AllergyCard(
+                        allergy = allergy,
+                        onConfirm = { mealHealthViewModel.confirmAllergy(allergy.id) },
+                        onDismiss = { mealHealthViewModel.dismissAllergy(allergy.id) }
+                    )
                 }
             }
 
@@ -236,4 +437,128 @@ fun ProfileSettingsScreen(
             }
         }
     }
+
+    if (showManualAllergyDialog) {
+        AddAllergyDialog(
+            onDismiss = { showManualAllergyDialog = false },
+            onAdd = { allergen, notes ->
+                mealHealthViewModel.addManualAllergy(allergen, notes)
+                showManualAllergyDialog = false
+            }
+        )
+    }
 }
+
+@Composable
+fun AllergyCard(
+    allergy: AllergyIntoleranceRecord,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (allergy.severity == "SUSPECTED")
+                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f)
+            else
+                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.4f)
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = if (allergy.severity == "SUSPECTED") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = allergy.allergen,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                Badge {
+                    Text(text = allergy.severity)
+                }
+            }
+
+            if (allergy.detectedReason.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = allergy.detectedReason,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (allergy.severity == "SUSPECTED") {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Icon(imageVector = Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Dismiss")
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(onClick = onConfirm) {
+                        Icon(imageVector = Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Confirm Exclusion")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AddAllergyDialog(
+    onDismiss: () -> Unit,
+    onAdd: (allergen: String, notes: String) -> Unit
+) {
+    var allergen by remember { mutableStateOf("") }
+    var notes by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add Known Allergy or Intolerance") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = allergen,
+                    onValueChange = { allergen = it },
+                    label = { Text("Allergen / Trigger Food") },
+                    placeholder = { Text("e.g. Peanuts, Gluten, Dairy") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("Reaction / Reason") },
+                    placeholder = { Text("e.g. Causes severe stomach ache") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (allergen.isNotBlank()) onAdd(allergen.trim(), notes.trim()) },
+                enabled = allergen.isNotBlank()
+            ) {
+                Text("Add")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
