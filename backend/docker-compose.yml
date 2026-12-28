@@ -28,14 +28,16 @@ services:
       - DB_NAME=mymeals
       - DB_HOST=db
       - DB_PORT=5432
-      - GOOGLE_CLIENT_ID=YOUR_GOOGLE_WEB_CLIENT_ID.apps.googleusercontent.com
-      - GOOGLE_PLACES_SECRET_VERSION=projects/YOUR_GCP_PROJECT_ID/secrets/google-places-api-key/versions/latest
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
+      - GOOGLE_PLACES_SECRET_VERSION=${GOOGLE_PLACES_SECRET_VERSION:-}
       - GOOGLE_PLACES_API_KEY=${GOOGLE_PLACES_API_KEY:-}
+      - CLOUD_CONFIG_PATH=/run/secrets/cloud_config.json
       - LLM_CONFIG_PATH=/run/secrets/llm.json
     depends_on:
       - db
     volumes:
       - .:/app
+      - ../cloud_config.json:/run/secrets/cloud_config.json:ro
       - ../llm.json:/run/secrets/llm.json:ro
 
 volumes:

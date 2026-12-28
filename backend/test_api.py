@@ -1719,5 +1719,71 @@ class BackendApiTests(unittest.TestCase):
         self.assertNotIn("Rice", rolled_items)
         self.assertNotIn("Dish Soap", rolled_items)
 
+    def test_cloud_config_loading_and_env_precedence(self):
+        from config import Settings
+
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as cfg_file:
+            json.dump({
+                "gcp_project_id": "test-project-123",
+                "google_client_id": "test-client-id.apps.googleusercontent.com",
+                "openai_secret_version": "projects/test-project-123/secrets/openai/versions/latest",
+                "google_places_secret_version": "projects/test-project-123/secrets/places/versions/latest",
+                "cloud_sql_connection_name": "test-project-123:us-central1:test-db",
+            }, cfg_file)
+            cfg_path = cfg_file.name
+
+        try:
+            # Empty env vars fall back to cloud_config.json; dev mode keeps local TCP DB URI
+            with patch.dict(os.environ, {
+                "CLOUD_CONFIG_PATH": cfg_path,
+                "ENV": "development",
+                "GOOGLE_CLIENT_ID": "",
+                "GCP_PROJECT_ID": "",
+                "OPENAI_SECRET_VERSION": "",
+                "GOOGLE_PLACES_SECRET_VERSION": "",
+                "CLOUD_SQL_CONNECTION_NAME": "",
+                "DATABASE_URL": "",
+            }, clear=False):
+                dev_settings = Settings()
+                self.assertEqual(dev_settings.GCP_PROJECT_ID, "test-project-123")
+                self.assertEqual(dev_settings.GOOGLE_CLIENT_ID, "test-client-id.apps.googleusercontent.com")
+                self.assertEqual(dev_settings.OPENAI_SECRET_VERSION, "projects/test-project-123/secrets/openai/versions/latest")
+                self.assertEqual(dev_settings.GOOGLE_PLACES_SECRET_VERSION, "projects/test-project-123/secrets/places/versions/latest")
+                self.assertEqual(dev_settings.CLOUD_SQL_CONNECTION_NAME, "")
+                self.assertIn("@localhost:5432/", dev_settings.sqlalchemy_database_uri)
+
+            # Production loads cloud_sql_connection_name and env vars take precedence
+            with patch.dict(os.environ, {
+                "CLOUD_CONFIG_PATH": cfg_path,
+                "ENV": "production",
+                "GOOGLE_CLIENT_ID": "env-override-client.apps.googleusercontent.com",
+                "CLOUD_SQL_CONNECTION_NAME": "",
+                "DATABASE_URL": "",
+            }, clear=False):
+                prod_settings = Settings()
+                self.assertEqual(prod_settings.GOOGLE_CLIENT_ID, "env-override-client.apps.googleusercontent.com")
+                self.assertEqual(prod_settings.CLOUD_SQL_CONNECTION_NAME, "test-project-123:us-central1:test-db")
+                self.assertIn("host=/cloudsql/test-project-123:us-central1:test-db", prod_settings.sqlalchemy_database_uri)
+
+            # Missing config file falls back cleanly to empty strings
+            with patch.dict(os.environ, {
+                "CLOUD_CONFIG_PATH": cfg_path + ".missing",
+                "ENV": "development",
+                "GOOGLE_CLIENT_ID": "",
+                "GCP_PROJECT_ID": "",
+                "OPENAI_SECRET_VERSION": "",
+                "GOOGLE_PLACES_SECRET_VERSION": "",
+                "CLOUD_SQL_CONNECTION_NAME": "",
+                "DATABASE_URL": "",
+            }, clear=False):
+                missing_settings = Settings()
+                self.assertEqual(missing_settings.GOOGLE_CLIENT_ID, "")
+                self.assertEqual(missing_settings.GCP_PROJECT_ID, "")
+        finally:
+            try:
+                os.remove(cfg_path)
+            except OSError:
+                pass
+
 if __name__ == "__main__":
     unittest.main()

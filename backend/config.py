@@ -1,27 +1,61 @@
+import json
 import os
+from pathlib import Path
 from pydantic_settings import BaseSettings
 
+
+def _cloud_config_path() -> Path:
+    return Path(os.getenv(
+        "CLOUD_CONFIG_PATH",
+        str(Path(__file__).resolve().parent.parent / "cloud_config.json"),
+    ))
+
+
+def load_cloud_config() -> dict:
+    try:
+        data = json.loads(_cloud_config_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _config_str(cloud_config: dict, key: str) -> str:
+    value = cloud_config.get(key, "")
+    return value.strip() if isinstance(value, str) else ""
+
+
 class Settings(BaseSettings):
-    ENV: str = os.getenv("ENV", "development")
-    GOOGLE_CLIENT_ID: str = os.getenv(
-        "GOOGLE_CLIENT_ID",
-        "YOUR_GOOGLE_WEB_CLIENT_ID.apps.googleusercontent.com"
-    )
-    OPENAI_SECRET_VERSION: str = os.getenv("OPENAI_SECRET_VERSION", "")
-    GOOGLE_PLACES_SECRET_VERSION: str = os.getenv("GOOGLE_PLACES_SECRET_VERSION", "")
+    ENV: str = "development"
+    GCP_PROJECT_ID: str = ""
+    GOOGLE_CLIENT_ID: str = ""
+    OPENAI_SECRET_VERSION: str = ""
+    GOOGLE_PLACES_SECRET_VERSION: str = ""
 
     # Database connection parameters
-    DB_USER: str = os.getenv("DB_USER", "postgres")
-    DB_PASSWORD: str = os.getenv("DB_PASSWORD", "postgres")
-    DB_NAME: str = os.getenv("DB_NAME", "mymeals")
-    DB_HOST: str = os.getenv("DB_HOST", "localhost")
-    DB_PORT: str = os.getenv("DB_PORT", "5432")
+    DB_USER: str = "postgres"
+    DB_PASSWORD: str = "postgres"
+    DB_NAME: str = "mymeals"
+    DB_HOST: str = "localhost"
+    DB_PORT: str = "5432"
 
     # GCP Cloud SQL Connection Name (e.g. "my-project:region:instance")
-    CLOUD_SQL_CONNECTION_NAME: str = os.getenv("CLOUD_SQL_CONNECTION_NAME", "")
+    CLOUD_SQL_CONNECTION_NAME: str = ""
 
     # Optional raw DATABASE_URL override
-    DATABASE_URL: str = os.getenv("DATABASE_URL", "")
+    DATABASE_URL: str = ""
+
+    def model_post_init(self, __context) -> None:
+        cloud_config = load_cloud_config()
+        if not self.GCP_PROJECT_ID.strip():
+            self.GCP_PROJECT_ID = _config_str(cloud_config, "gcp_project_id")
+        if not self.GOOGLE_CLIENT_ID.strip():
+            self.GOOGLE_CLIENT_ID = _config_str(cloud_config, "google_client_id")
+        if not self.OPENAI_SECRET_VERSION.strip():
+            self.OPENAI_SECRET_VERSION = _config_str(cloud_config, "openai_secret_version")
+        if not self.GOOGLE_PLACES_SECRET_VERSION.strip():
+            self.GOOGLE_PLACES_SECRET_VERSION = _config_str(cloud_config, "google_places_secret_version")
+        if not self.CLOUD_SQL_CONNECTION_NAME.strip() and self.ENV != "development":
+            self.CLOUD_SQL_CONNECTION_NAME = _config_str(cloud_config, "cloud_sql_connection_name")
 
     @property
     def sqlalchemy_database_uri(self) -> str:

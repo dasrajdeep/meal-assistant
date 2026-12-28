@@ -1,3 +1,5 @@
+import groovy.json.JsonSlurper
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -5,8 +7,29 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-// Google Web Client ID
-var googleWebClientId = "YOUR_GOOGLE_WEB_CLIENT_ID.apps.googleusercontent.com"
+fun escapeBuildConfigString(value: String): String =
+    value.replace("\\", "\\\\").replace("\"", "\\\"")
+
+val cloudConfigText = providers.fileContents(
+    rootProject.layout.projectDirectory.file("cloud_config.json")
+).asText.orNull
+
+val cloudConfig: Map<String, Any?> = if (!cloudConfigText.isNullOrBlank()) {
+    @Suppress("UNCHECKED_CAST")
+    JsonSlurper().parseText(cloudConfigText) as? Map<String, Any?> ?: emptyMap()
+} else {
+    emptyMap()
+}
+
+// Cloud configuration loaded from gitignored cloud_config.json (with env var fallback)
+val googleWebClientId = (cloudConfig["google_client_id"] as? String)
+    ?.trim()
+    ?.ifEmpty { null }
+    ?: providers.environmentVariable("GOOGLE_CLIENT_ID").orNull?.trim().orEmpty()
+val gcpProjectId = (cloudConfig["gcp_project_id"] as? String)
+    ?.trim()
+    ?.ifEmpty { null }
+    ?: providers.environmentVariable("GCP_PROJECT_ID").orNull?.trim().orEmpty()
 
 android {
     namespace = "com.fiber.mymeals"
@@ -23,7 +46,8 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        buildConfigField("String", "GOOGLE_CLIENT_ID", "\"$googleWebClientId\"")
+        buildConfigField("String", "GOOGLE_CLIENT_ID", "\"${escapeBuildConfigString(googleWebClientId)}\"")
+        buildConfigField("String", "GCP_PROJECT_ID", "\"${escapeBuildConfigString(gcpProjectId)}\"")
         buildConfigField("String", "BACKEND_BASE_URL", "\"http://10.0.0.5:8001\"")
     }
 

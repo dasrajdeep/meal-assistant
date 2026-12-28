@@ -36,7 +36,8 @@ MyMeals/
 │   ├── test_api.py          # Backend unit & API integration tests
 │   ├── docker-compose.yml   # Local Postgres + FastAPI development stack
 │   ├── Dockerfile           # Container image for the backend service
-│   └── app.yaml             # Google App Engine deployment config
+│   └── app.yaml.example     # Google App Engine deployment template (copy to gitignored backend/app.yaml)
+├── cloud_config.example.json # Cloud configuration template (copy to gitignored cloud_config.json)
 ├── build.gradle.kts         # Root Gradle configuration
 └── settings.gradle.kts      # Gradle module configuration
 ```
@@ -53,8 +54,11 @@ MyMeals/
 - **Backend**: Python 3.11+ (or Docker & Docker Compose), PostgreSQL (for non-test runs), an OpenAI API key, and optionally a Google Places API key.
 - **Android**: Android Studio with JDK 11+ and Android SDK (compileSdk 37, minSdk 24, targetSdk 34).
 
-### 1. Configure Backend Credentials
+### 1. Configure Cloud & Backend Credentials
 
+- **Cloud configuration** (shared by backend and Android):
+  - Copy `cloud_config.example.json` to `cloud_config.json` in the repository root (gitignored) and fill in your GCP project ID, Google OAuth Web Client ID, Secret Manager resource paths, and Cloud SQL connection name.
+  - Any value can also be overridden with environment variables (`GCP_PROJECT_ID`, `GOOGLE_CLIENT_ID`, `OPENAI_SECRET_VERSION`, `GOOGLE_PLACES_SECRET_VERSION`, `CLOUD_SQL_CONNECTION_NAME`).
 - **OpenAI API key** (required for AI generation):
   - Set `OPENAI_API_KEY` in the environment, **or**
   - Create a gitignored `llm.json` in the repository root for local development:
@@ -67,7 +71,7 @@ MyMeals/
 - **Google Places API key** (optional, required for restaurant search):
   - Copy `backend/.env.example` to `backend/.env` and set `GOOGLE_PLACES_API_KEY`.
 - **Google Sign-In**:
-  - Configure `GOOGLE_CLIENT_ID` (defaults to the project's OAuth Web Client ID in `backend/config.py`).
+  - Configured via `google_client_id` in `cloud_config.json` (or `GOOGLE_CLIENT_ID` in the environment).
   - In `ENV=development`, Bearer tokens prefixed with `mock-token-<email>` or plain email strings are accepted for local testing.
 
 ### 2. Run the Backend
@@ -101,7 +105,7 @@ Database connection settings can be configured via `DATABASE_URL` or `DB_USER`, 
 ### 3. Run the Android App
 
 1. Open the repository root in Android Studio.
-2. Update `BACKEND_BASE_URL` (and `googleWebClientId` if using your own OAuth client) in `app/build.gradle.kts` to point at your backend instance.
+2. Ensure `cloud_config.json` in the repository root contains your `google_client_id` and `gcp_project_id` (or set `GOOGLE_CLIENT_ID` / `GCP_PROJECT_ID` in your environment). Update `BACKEND_BASE_URL` in `app/build.gradle.kts` if needed to point at your backend instance.
 3. Build and run the `app` configuration on an emulator or physical device.
 
 ## Running Tests
@@ -128,4 +132,4 @@ python -m unittest discover -s backend -p "test_*.py" -v
 
 ## Deployment
 
-The backend includes `backend/app.yaml` for deploying to **Google App Engine** with **Cloud SQL (PostgreSQL)** and **Secret Manager** (`OPENAI_SECRET_VERSION`, `GOOGLE_PLACES_SECRET_VERSION`). Update `DB_PASSWORD` and secret/instance settings as appropriate before deploying with `gcloud app deploy`.
+Copy `backend/app.yaml.example` to `backend/app.yaml` (gitignored) and populate your Google App Engine, **Cloud SQL (PostgreSQL)**, and **Secret Manager** (`OPENAI_SECRET_VERSION`, `GOOGLE_PLACES_SECRET_VERSION`, `DB_PASSWORD`) settings before deploying with `gcloud app deploy`.

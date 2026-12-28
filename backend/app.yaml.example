@@ -1,0 +1,21 @@
+runtime: python311
+instance_class: F2
+
+entrypoint: uvicorn main:app --host 0.0.0.0 --port $PORT
+
+env_variables:
+  ENV: "production"
+  GOOGLE_CLIENT_ID: "YOUR_GOOGLE_WEB_CLIENT_ID.apps.googleusercontent.com"
+  OPENAI_SECRET_VERSION: "projects/YOUR_GCP_PROJECT_ID/secrets/openai-api-key/versions/latest"
+  GOOGLE_PLACES_SECRET_VERSION: "projects/YOUR_GCP_PROJECT_ID/secrets/google-places-api-key/versions/latest"
+  DB_USER: "postgres"
+  DB_PASSWORD: "YOUR_CLOUD_SQL_DB_PASSWORD"
+  DB_NAME: "mymeals"
+  CLOUD_SQL_CONNECTION_NAME: "YOUR_GCP_PROJECT_ID:YOUR_REGION:YOUR_CLOUD_SQL_INSTANCE"
+
+beta_settings:
+  cloud_sql_instances: "YOUR_GCP_PROJECT_ID:YOUR_REGION:YOUR_CLOUD_SQL_INSTANCE"
+
+automatic_scaling:
+  min_instances: 1
+  max_instances: 5

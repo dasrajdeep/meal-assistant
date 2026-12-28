@@ -55,7 +55,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         val clientId = BuildConfig.GOOGLE_CLIENT_ID
         if (clientId.isBlank()) {
             _authState.value = _authState.value.copy(
-                lastSyncMessage = "Google Client ID is missing. Check client_secret.json."
+                lastSyncMessage = "Google Client ID is missing. Check cloud_config.json."
             )
             return
         }
@@ -161,7 +161,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 val msg = if (e.message?.contains("28444") == true || e.message?.contains("DEVELOPER_ERROR") == true) {
-                    "Google Console Error (28444): Please add Android Client ID with package 'com.fiber.mymeals' and your SHA-1 to Google Cloud Console project 'YOUR_GCP_PROJECT_ID'."
+                    val projectRef = BuildConfig.GCP_PROJECT_ID.ifBlank { "your configured GCP project" }
+                    "Google Console Error (28444): Please add Android Client ID with package 'com.fiber.mymeals' and your SHA-1 to Google Cloud Console project '$projectRef'."
                 } else {
                     "Sign-in error: ${e.localizedMessage}"
                 }

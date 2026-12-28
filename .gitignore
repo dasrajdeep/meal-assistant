@@ -2,7 +2,9 @@
 *.googleusercontent.com.json
 *.pyc
 llm.json
+/cloud_config.json
 /backend/.env
+/backend/app.yaml
 .gradle
 /local.properties
 /.idea/caches

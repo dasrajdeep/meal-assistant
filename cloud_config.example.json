@@ -1,0 +1,7 @@
+{
+  "gcp_project_id": "YOUR_GCP_PROJECT_ID",
+  "google_client_id": "YOUR_GOOGLE_WEB_CLIENT_ID.apps.googleusercontent.com",
+  "openai_secret_version": "projects/YOUR_GCP_PROJECT_ID/secrets/openai-api-key/versions/latest",
+  "google_places_secret_version": "projects/YOUR_GCP_PROJECT_ID/secrets/google-places-api-key/versions/latest",
+  "cloud_sql_connection_name": "YOUR_GCP_PROJECT_ID:YOUR_REGION:YOUR_CLOUD_SQL_INSTANCE"
+}
